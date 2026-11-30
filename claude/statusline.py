@@ -272,6 +272,10 @@ def git_flags(g, ok, warn, bad, muted):
 # Artifact at <url> (…", "Created a new Artifact at <url> (…", or "<artifact-deleted url=…>". The
 # title is the call's `title`, else the published page's <title> (or a .md's first heading), else
 # the file's name. The call and its answer can land in different ticks, so the calls wait in `calls`.
+#
+# Skills: a Skill tool call names its skill (a skill that runs in a subagent too); a skill the
+# person ran as /name leaves a meta message "Base directory for this skill: <path>" with no
+# `sourceToolUseID` (a Skill call's own load carries one, and is already counted by its call).
 _ART_URL = r"https://claude\.ai/(?:code/)?artifact/[\w-]+"
 _ART_DONE = re.compile(r"^(?:Published (?P<file>\S+) at|Updated the Artifact at|Created a new Artifact at) (?P<url>" + _ART_URL + ")")
 _ART_GONE = re.compile(r'<artifact-deleted url="(' + _ART_URL + ')"')
@@ -296,18 +300,30 @@ def _art_title(call, file, old):
     if old: return old
     return os.path.splitext(os.path.basename(path))[0] if path else "artifact"
 
+def _skill_name(path):
+    parts = path.rstrip("/").split("/")
+    if "cache" in parts and "plugins" in parts:              # ~/.claude/plugins/cache/<market>/<plugin>/<version>/skills/<name>
+        i = parts.index("cache")
+        if len(parts) > i + 2: return f"{parts[i + 2]}:{parts[-1]}"
+    return parts[-1]
+
+def _used(skills, name):
+    hit = next((s for s in skills if s[0] == name), None)
+    return [s for s in skills if s[0] != name] + [[name, (hit[1] if hit else 0) + 1]]
+
 def _result_text(c):
     r = c.get("content")
     if isinstance(r, str): return r
     return " ".join(x.get("text", "") for x in r or [] if isinstance(x, dict))
 
 def session_outputs(session_id, transcript):
-    """([[url, number]] PRs, [[url, title]] artifacts) this session made, most recent last."""
-    if not session_id or not transcript: return [], []
-    c = _cache_read("outscan", session_id)
+    """([[url, number]] PRs, [[url, title]] artifacts, [[name, uses]] skills) this session made or used, most recent last."""
+    if not session_id or not transcript: return [], [], []
+    c = _cache_read("outscan2", session_id)
     st = c[1] if c else {}
     offs = dict(st.get("offsets") or {})
     prs, arts = [list(p) for p in st.get("prs") or []], [list(a) for a in st.get("arts") or []]
+    skills = [list(k) for k in st.get("skills") or []]
     calls = dict(st.get("calls") or {})
     files = [transcript] + sorted(glob.glob(os.path.join(os.path.dirname(transcript), session_id, "subagents", "agent-*.jsonl")))
     changed = False
@@ -331,12 +347,23 @@ def session_outputs(session_id, transcript):
                 # gh itself prints the URL alone on a line, so require that.
                 if not re.search(r"(?m)^\s*" + re.escape(url) + r"\s*$", res.get("stdout") or ""): continue
                 prs = [p for p in prs if p[0] != url] + [[url, num]]
-            elif b'"name":"Artifact"' in line or b"claude.ai/" in line and b'"tool_result"' in line:
+            elif b"Base directory for this skill: " in line:
+                try: d = json.loads(line)
+                except Exception: continue
+                if d.get("type") != "user" or not d.get("isMeta") or d.get("sourceToolUseID"): continue
+                content = (d.get("message") or {}).get("content")
+                text = content if isinstance(content, str) else " ".join(x.get("text", "") for x in content or [] if isinstance(x, dict))
+                m = re.match(r"Base directory for this skill: (\S+)", text)
+                if m: skills = _used(skills, _skill_name(m.group(1)))
+            elif b'"name":"Artifact"' in line or b'"name":"Skill"' in line or b"claude.ai/" in line and b'"tool_result"' in line:
                 try: content = json.loads(line)["message"]["content"]
                 except Exception: continue
                 for part in content if isinstance(content, list) else []:
                     if not isinstance(part, dict): continue
-                    if part.get("type") == "tool_use" and part.get("name") == "Artifact":
+                    if part.get("type") == "tool_use" and part.get("name") == "Skill":
+                        name = str((part.get("input") or {}).get("skill") or "").lstrip("/")
+                        if name: skills = _used(skills, name)
+                    elif part.get("type") == "tool_use" and part.get("name") == "Artifact":
                         inp = part.get("input") or {}
                         if inp.get("action", "publish") == "publish" and not inp.get("asset"):
                             calls[part.get("id")] = {k: inp[k] for k in ("title", "file_path") if inp.get(k)}
@@ -352,8 +379,8 @@ def session_outputs(session_id, transcript):
                         arts = [a for a in arts if a[0] != m.group("url")] + [[m.group("url"), _art_title(call, m.group("file"), old)]]
         if end:
             offs[path] = off + end; changed = True
-    if changed: _cache_put("outscan", session_id, {"offsets": offs, "prs": prs, "arts": arts, "calls": calls})
-    return prs, arts
+    if changed: _cache_put("outscan2", session_id, {"offsets": offs, "prs": prs, "arts": arts, "calls": calls, "skills": skills})
+    return prs, arts, skills
 
 def pr_status(url):
     """{state, draft, ci} from the last background fetch ({} until the first one lands)."""
@@ -550,7 +577,7 @@ def main():
     sid = (f"{I_SID} " if RIGHT_ICONS else "sid ") + d["session_id"][:8] if SID_LINE >= 0 and d.get("session_id") else ""
     prs, arts = [], []
     if PR_LINE >= 0 or ART_LINE >= 0:
-        try: prs, arts = session_outputs(d.get("session_id"), d.get("transcript_path"))
+        try: prs, arts, _ = session_outputs(d.get("session_id"), d.get("transcript_path"))
         except Exception: pass
         live = d.get("pr") or {}
         if live.get("url") and all(p[0] != live["url"] for p in prs): prs.append([live["url"], live.get("number")])
