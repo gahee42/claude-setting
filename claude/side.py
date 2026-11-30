@@ -5,7 +5,7 @@ The side-panel mod's /side opens it (Ghostty: a split to the left, sized to WIDT
     python3 ~/.claude/side.py <key>
 <key> names the feed the mod keeps at ~/.claude/side/<key>.json: the session id, its transcript, the
 Ghostty terminal id of this split, and the agents and background tasks the engine lists. The
-title, artifacts and PRs come from statusline.py's own readers and caches, so the two agree.
+title, artifacts, PRs and skills come from statusline.py's own readers and caches, so the two agree.
 The panel exits (and Ghostty closes the split) when the feed says the session ended or /side
 closed it. Ctrl+C closes it too.
 """
@@ -16,6 +16,7 @@ WIDTH = 34                # columns the split is sized to when it opens
 TICK = 1.0                # seconds between redraws
 ART_MAX = 6               # artifacts listed, newest first
 PR_MAX = 6                # PRs listed, newest first
+SKILL_MAX = 8             # skills listed, most recently used first
 STALE = 30                # seconds without a feed update before the panel says the session stopped answering
 
 FEED_DIR = os.path.expanduser("~/.claude/side")
@@ -24,8 +25,8 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 spec = importlib.util.spec_from_file_location("statusline", os.path.join(HERE, "statusline.py"))
 sl = importlib.util.module_from_spec(spec); spec.loader.exec_module(sl)
 R, C, fg, vlen, render = sl.R, sl.C, sl.fg, sl.vlen, sl.render
-ICON = dict(title=sl.I_TITLE, sid=sl.I_SID, art=sl.I_ART, pr=sl.I_PR, agent=sl.I_AGENT, shell="",
-            running="", done="", failed="", idle="")
+ICON = dict(title=sl.I_TITLE, sid=sl.I_SID, art=sl.I_ART, pr=sl.I_PR, agent=sl.I_AGENT, shell="\uf120", skill="\uf0d0",
+            running="\uf110", done="\uf00c", failed="\uf00d", idle="\uf28b")
 
 
 def read_feed(key):
@@ -120,8 +121,8 @@ def frame(feed, width, rows):
     if time.time() - (feed.get("at") or 0) / 1000 > STALE:
         out.append(f"{fg(C['warn'])}세션이 {STALE}초 넘게 응답이 없어요{R}")
 
-    try: prs, arts = sl.session_outputs(sid, feed.get("transcript") or "")
-    except Exception: prs, arts = [], []
+    try: prs, arts, skills = sl.session_outputs(sid, feed.get("transcript") or "")
+    except Exception: prs, arts, skills = [], [], []
     live = 2                                                   # one space and a mark before each row's text
 
     out += ["", header(ICON["art"], "아티팩트", len(arts), width)]
@@ -135,6 +136,13 @@ def frame(feed, width, rows):
     for url, num in list(reversed(prs))[:PR_MAX]:
         out.append(f" {sl.pr_badge(url, num)}{R}")
     if len(prs) > PR_MAX: out.append(f" {fg(C['stat_label'])}+{len(prs) - PR_MAX}{R}")
+
+    out += ["", header(ICON["skill"], "스킬", len(skills), width)]
+    if not skills: out.append(f" {fg(C['dim'])}없음{R}")
+    for name, uses in list(reversed(skills))[:SKILL_MAX]:
+        times = f" ×{uses}" if uses > 1 else ""
+        out.append(f" {fg(C['stat_fg'])}{cut(name, width - 2 - len(times))}{fg(C['stat_label'])}{times}{R}")
+    if len(skills) > SKILL_MAX: out.append(f" {fg(C['stat_label'])}+{len(skills) - SKILL_MAX}{R}")
 
     agents = feed.get("agents") or []
     active = [a for a in agents if a.get("status") in ("pending", "running", "waiting")]
