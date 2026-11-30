@@ -1,7 +1,7 @@
 import type { AgentInfo, On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { asText, findOwnScript, isSessionTerminal, settleTasks, sideCommand, splitScript, trackShell } from '../hooks/side'
+import { asText, findOwnScript, isSessionTerminal, parseOwner, settleTasks, sideCommand, splitScript, trackShell } from '../hooks/side'
 
 const ID = 'dc54fc3b-0272-4cba-b9cc-d71a00a62d46'
 
@@ -16,7 +16,7 @@ const START = { cwd: '/work', surface: 'terminal', isInteractive: true } as cons
 
 type Machine = {
   env?: Record<string, string>
-  tty?: string // what the tty lookup prints; '' fails it
+  tty?: string // the tty the lookup finds, beside Claude Code's pid 4242; '' fails it
   columns?: number
   own?: string // the terminal the title marker finds
   focused?: string // `id, working directory` of Ghostty's focused terminal
@@ -44,7 +44,7 @@ function world(on: On, m: Machine) {
   on('process.run', (_, e) => {
     const [cmd = '', , arg = ''] = e.argv
     let out: string | null = null
-    if (cmd === '/bin/sh') out = m.tty ?? 'ttys003'
+    if (cmd === '/bin/sh') out = m.tty === '' ? '' : `${m.tty ?? 'ttys003'} 4242`
     else if (cmd === 'stty') out = `61 ${m.columns ?? 140}`
     else if (arg.includes('whose name is marker')) out = m.own ?? 'T1'
     else if (arg.includes('focused terminal')) out = m.focused ?? ''
@@ -84,6 +84,13 @@ test("the terminal finder titles this session's tty, asks Ghostty for that title
   expect(script).toContain('quoted form of oldName & " > /dev/ttys003"')
 })
 
+test('the process lookup gives a tty and a pid, or nothing', () => {
+  expect(parseOwner('ttys003 81806\n')).toEqual({ tty: 'ttys003', pid: 81806 })
+  expect(parseOwner('ttys003')).toBe(null)
+  expect(parseOwner('?? 81806')).toBe(null)
+  expect(parseOwner('')).toBe(null)
+})
+
 test('the focused terminal is this session only where it started, or above its worktree', () => {
   expect(isSessionTerminal('/work', '/work', '/work')).toBe(true)
   expect(isSessionTerminal('/work/', '/elsewhere', '/work/.claude/worktrees/a')).toBe(true)
@@ -114,7 +121,8 @@ test('in Ghostty the panel opens by itself as the session starts, left of its ow
   expect(splits[0]).toContain('set t to terminal id "T1"')
   expect(splits[0]).toContain('"PATH=/opt/homebrew/bin:/usr/bin"')
   expect(copied).toEqual([])
-  expect(lastFeed(files)).toMatchObject({ sessionId: ID, transcript: '/t.jsonl', termId: 'NEW', agents: [], tasks: [] })
+  // the pid lets side.py close the panel when Claude Code is gone without a session.end
+  expect(lastFeed(files)).toMatchObject({ sessionId: ID, transcript: '/t.jsonl', termId: 'NEW', pid: 4242, agents: [], tasks: [] })
 })
 
 test('it does not open by itself in a narrow terminal, and writes no feed', async ($, on) => {
@@ -159,10 +167,11 @@ test('/side closes the open panel, and a reload does not open it again until /si
 })
 
 test('when the tty lookup fails, a typed /side splits the focused terminal only if it is this session', async ($, on) => {
-  const { splits } = world(on, { tty: '', focused: 'F1, /work' })
+  const { splits, files } = world(on, { tty: '', focused: 'F1, /work' })
   await $.session.start(START)
   await $.command.run(RUN_SIDE)
   expect(splits[0]).toContain('set t to terminal id "F1"')
+  expect(lastFeed(files)).not.toHaveProperty('pid')
 })
 
 test('when the focused terminal is another one, /side copies the command instead', async ($, on) => {

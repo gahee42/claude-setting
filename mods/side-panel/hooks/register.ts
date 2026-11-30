@@ -6,7 +6,8 @@
 // back to Claude Code. Elsewhere /side copies the command to paste into a split.
 // The split runs ~/.claude/side.py (claude/side.py in this repo), which reads the feed this
 // mod writes every two seconds, ~/.claude/side/<key>.json, and touches <key>.alive while it
-// runs. /side again, or the session's end, closes it.
+// runs. /side again, or the session's end, closes it; the feed names this Claude Code process too,
+// so the panel also closes when the process is gone without an end (killed, crashed).
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
@@ -17,6 +18,7 @@ import {
   findOwnScript,
   FOCUSED_SCRIPT,
   isSessionTerminal,
+  parseOwner,
   settleTasks,
   sideCommand,
   splitScript,
@@ -40,6 +42,8 @@ type Extra = { ended?: true; closed?: true }
 
 // /clear ends the session and starts the next without a session.start; the panel follows it.
 let carried: Open | null = null
+// This session's Claude Code process, looked up once per load.
+let owner: { tty: string; pid: number } | null = null
 
 export const register: Register = (on, options) => {
   const autoOpen = options.autoOpen !== false
@@ -138,6 +142,7 @@ async function writeFeed($: EngineInterface, home: string, current: Open, extra:
     sessionId: await $.session.id(),
     transcript: transcriptPath,
     termId: current.termId,
+    pid: (await claudeProcess($))?.pid,
     at: await $.clock.now(),
     agents: agentRows(await $.agent.list()),
     tasks: await read($, tasks),
@@ -189,10 +194,16 @@ async function openPanel(
   return placed
 }
 
+/** The Claude Code process this session runs in: its tty and pid. */
+async function claudeProcess($: EngineInterface): Promise<{ tty: string; pid: number } | null> {
+  owner ??= parseOwner(await output($, ['/bin/sh', '-c', TTY_SH]))
+  return owner
+}
+
 /** This session's Ghostty terminal, found by the tty Claude Code draws on, and its width. */
 async function ownTerminal($: EngineInterface): Promise<{ termId: string; columns: number } | null> {
-  const tty = (await output($, ['/bin/sh', '-c', TTY_SH])).trim()
-  if (!/^ttys\d+$/.test(tty)) return null
+  const tty = (await claudeProcess($))?.tty
+  if (!tty) return null
   const size = (await output($, ['stty', '-f', `/dev/${tty}`, 'size'])).trim().split(/\s+/)
   const termId = (await osascript($, findOwnScript(tty, `claude-side-${crypto.randomUUID()}`), 10_000)).trim()
   return termId ? { termId, columns: Number(size[1] ?? 0) } : null

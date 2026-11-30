@@ -45,10 +45,19 @@ export function asText(s: string): string {
   return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
 }
 
-/** The tty this session's Claude Code draws on: the first of the caller's ancestors that has one. */
+/**
+ * This session's Claude Code process, the first of the caller's ancestors that has a tty (the
+ * commands it runs have none): prints its tty and pid, `ttys003 81806`.
+ */
 export const TTY_SH =
   'p=$PPID; for i in 1 2 3 4 5 6; do t=$(ps -o tty= -p "$p" | tr -d " "); ' +
-  'case "$t" in ttys*) echo "$t"; exit 0;; esac; p=$(ps -o ppid= -p "$p" | tr -d " "); done; exit 1'
+  'case "$t" in ttys*) echo "$t $p"; exit 0;; esac; p=$(ps -o ppid= -p "$p" | tr -d " "); done; exit 1'
+
+/** What TTY_SH printed, or null. */
+export function parseOwner(text: string): { tty: string; pid: number } | null {
+  const [tty = '', pid = ''] = text.trim().split(/\s+/)
+  return /^ttys\d+$/.test(tty) && /^\d+$/.test(pid) ? { tty, pid: Number(pid) } : null
+}
 
 /**
  * Finds the Ghostty terminal drawn on `tty`, focused or not: titles it `marker` for a moment,

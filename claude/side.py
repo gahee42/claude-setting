@@ -4,10 +4,12 @@
 The side-panel mod's /side opens it (Ghostty: a split to the left, sized to WIDTH columns):
     python3 ~/.claude/side.py <key>
 <key> names the feed the mod keeps at ~/.claude/side/<key>.json: the session id, its transcript, the
-Ghostty terminal id of this split, and the agents and background tasks the engine lists. The
+Ghostty terminal id of this split, the session's Claude Code pid, and the agents and background tasks
+the engine lists. The
 title, artifacts, PRs and skills come from statusline.py's own readers and caches, so the two agree.
 The panel exits (and Ghostty closes the split) when the feed says the session ended or /side
-closed it. Ctrl+C closes it too.
+closed it, when that Claude Code process is gone (killed, crashed: no end was written), or when the
+feed has stood still for QUIET seconds (the mod was turned off). Ctrl+C closes it too.
 """
 import fcntl, importlib.util, json, os, re, signal, struct, subprocess, sys, termios, time
 
@@ -18,6 +20,7 @@ ART_MAX = 6               # artifacts listed, newest first
 PR_MAX = 6                # PRs listed, newest first
 SKILL_MAX = 8             # skills listed, most recently used first
 STALE = 30                # seconds without a feed update before the panel says the session stopped answering
+QUIET = 120               # seconds without a feed update before the panel closes itself
 
 FEED_DIR = os.path.expanduser("~/.claude/side")
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -66,6 +69,15 @@ def fit_width(term_id):
         moved = abs(cols - term_size()[0])
         if moved == 0: return
         per_col = amount / moved
+
+
+def is_gone(pid):
+    """Whether the Claude Code process `pid` has ended. Unknown (no pid) is not gone."""
+    if not isinstance(pid, int) or pid <= 1: return False
+    try: os.kill(pid, 0)
+    except ProcessLookupError: return True
+    except Exception: pass                                     # exists, someone else's: not ours to judge
+    return False
 
 
 def close_split(term_id):
@@ -188,13 +200,19 @@ def main():
     signal.signal(signal.SIGWINCH, lambda *_: redraw.update(force=True))
 
     fitted, last, ended_at = False, None, None
+    fed, fed_at, woke = None, time.time(), time.time()
     alive = os.path.join(FEED_DIR, f"{key}.alive")
     while True:
         try: open(alive, "a").close(); os.utime(alive)       # heartbeat: the mod stops feeding once this goes quiet
         except Exception: pass
         feed = read_feed(key) or {}
         term["id"] = feed.get("termId") or term["id"]
-        if feed.get("closed"): leave()
+        if feed.get("closed") or is_gone(feed.get("pid")): leave()
+        now = time.time()
+        if now - woke > 10 * TICK: fed_at = now                # the Mac slept: give the session time to write again
+        woke = now
+        if feed.get("at") != fed: fed, fed_at = feed.get("at"), now
+        if now - fed_at > QUIET: leave()
         if not fitted and feed.get("termId"):
             fit_width(feed["termId"]); fitted = True
         cols, rows, _ = term_size()
