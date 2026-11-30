@@ -10,6 +10,7 @@ title, artifacts, PRs and skills come from statusline.py's own readers and cache
 The panel exits (and Ghostty closes the split) when the feed says the session ended or /side
 closed it, when that Claude Code process is gone (killed, crashed: no end was written), or when the
 feed has stood still for QUIET seconds (the mod was turned off). Ctrl+C closes it too.
+A saved change to this file or statusline.py restarts the panel in place, so open panels draw the new code.
 """
 import fcntl, importlib.util, json, os, re, signal, struct, subprocess, sys, termios, time
 
@@ -21,6 +22,11 @@ PR_MAX = 6                # PRs listed, newest first
 SKILL_MAX = 8             # skills listed, most recently used first
 STALE = 30                # seconds without a feed update before the panel says the session stopped answering
 QUIET = 120               # seconds without a feed update before the panel closes itself
+# each section's colors (xterm-256): ACCENT for the bar beside its rows, counts, links; PILL behind its header
+ACCENT = dict(art=74, pr=141, skill=179, agent=176, shell=108)
+PILL = dict(art=24, pr=61, skill=94, agent=96, shell=65)
+BAR = "\u258e"            # ▎ the bar beside a section's rows
+RULE = 238                # the line under the title
 
 FEED_DIR = os.path.expanduser("~/.claude/side")
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -113,9 +119,20 @@ def cut(text, width):
     return text + "…"
 
 
-def header(icon, label, count, width):
-    t = f"{icon} {label} {count}" if sl.RIGHT_ICONS else f"{label} {count}"
-    return render([(C["stat_bg"], C["stat_fg"], cut(t, width - 2))])
+def header(kind, label, count, is_lit):
+    """A section's pill in its color, or dim when the section is empty."""
+    icon = f"{ICON[kind]} " if sl.RIGHT_ICONS else ""
+    if not is_lit: return render([(235, C["dim"], f"{icon}{label} {count}")])
+    return render([(PILL[kind], 255, f"{icon}{label} \033[1m{count}")])
+
+
+def row(accent, text):
+    """One row of a section: its colored bar, then `text` (width - 3 columns)."""
+    return f" {fg(accent)}{BAR}{R} {text}{R}"
+
+
+def more(accent, n):
+    return row(accent, f"{fg(C['stat_label'])}+{n}")
 
 
 def frame(feed, width, rows):
@@ -125,58 +142,78 @@ def frame(feed, width, rows):
         return [f"{fg(C['dim'])}세션 정보를 기다리는 중…{R}"]
     title = sl.session_title(sid) or "(제목 아직 없음)"
     for line in wrap(f"{ICON['title']} {title}" if sl.RIGHT_ICONS else title, width, 3):
-        out.append(f"{fg(C['title_fg'])}{line}{R}")
+        out.append(f"\033[1m{fg(C['title_fg'])}{line}{R}")
     out.append(render([(C["model_bg"], C["model_fg"], (f"{ICON['sid']} " if sl.RIGHT_ICONS else "sid ") + sid[:8])]))
+    out.append(f"{fg(RULE)}{'─' * width}{R}")
     if feed.get("ended"):
-        out += ["", f"{fg(C['dim'])}세션이 끝났어요.{R}"]
+        out.append(f"{fg(C['dim'])}세션이 끝났어요.{R}")
         return out
     if time.time() - (feed.get("at") or 0) / 1000 > STALE:
-        out.append(f"{fg(C['warn'])}세션이 {STALE}초 넘게 응답이 없어요{R}")
+        out += [f"{fg(C['warn'])}세션이 {STALE}초 넘게 응답이 없어요{R}", ""]
 
     try: prs, arts, skills = sl.session_outputs(sid, feed.get("transcript") or "")
     except Exception: prs, arts, skills = [], [], []
-    live = 2                                                   # one space and a mark before each row's text
+    w = width - 3                                              # what a row leaves for its text
 
-    out += ["", header(ICON["art"], "아티팩트", len(arts), width)]
-    if not arts: out.append(f" {fg(C['dim'])}없음{R}")
+    a = ACCENT["art"]
+    out.append(header("art", "아티팩트", len(arts), bool(arts)))
     for url, title in list(reversed(arts))[:ART_MAX]:
-        out.append(f" {fg(C['stat_fg'])}{sl.art_link(url, title, width - live)}{R}")
-    if len(arts) > ART_MAX: out.append(f" {fg(C['stat_label'])}+{len(arts) - ART_MAX}{R}")
+        out.append(row(a, f"{fg(a)}{sl.art_link(url, title, w)}"))
+    if len(arts) > ART_MAX: out.append(more(a, len(arts) - ART_MAX))
+    out.append("")
 
-    out += ["", header(ICON["pr"], "PR", len(prs), width)]
-    if not prs: out.append(f" {fg(C['dim'])}없음{R}")
+    a = ACCENT["pr"]
+    out.append(header("pr", "PR", len(prs), bool(prs)))
     for url, num in list(reversed(prs))[:PR_MAX]:
-        out.append(f" {sl.pr_badge(url, num)}{R}")
-    if len(prs) > PR_MAX: out.append(f" {fg(C['stat_label'])}+{len(prs) - PR_MAX}{R}")
+        out.append(row(a, sl.pr_badge(url, num)))
+    if len(prs) > PR_MAX: out.append(more(a, len(prs) - PR_MAX))
+    out.append("")
 
-    out += ["", header(ICON["skill"], "스킬", len(skills), width)]
-    if not skills: out.append(f" {fg(C['dim'])}없음{R}")
+    a = ACCENT["skill"]
+    out.append(header("skill", "스킬", len(skills), bool(skills)))
     for name, uses in list(reversed(skills))[:SKILL_MAX]:
         times = f" ×{uses}" if uses > 1 else ""
-        out.append(f" {fg(C['stat_fg'])}{cut(name, width - 2 - len(times))}{fg(C['stat_label'])}{times}{R}")
-    if len(skills) > SKILL_MAX: out.append(f" {fg(C['stat_label'])}+{len(skills) - SKILL_MAX}{R}")
+        out.append(row(a, f"{fg(C['stat_fg'])}{cut(name, w - len(times))}{fg(a)}{times}"))
+    if len(skills) > SKILL_MAX: out.append(more(a, len(skills) - SKILL_MAX))
+    out.append("")
 
+    a = ACCENT["agent"]
     agents = feed.get("agents") or []
-    active = [a for a in agents if a.get("status") in ("pending", "running", "waiting")]
-    out += ["", header(ICON["agent"], "에이전트", len(active), width)]
-    if not agents: out.append(f" {fg(C['dim'])}없음{R}")
-    for a in agents:
-        st = a.get("status")
-        mark, color = ((ICON["running"], C["warn"]) if a in active else (ICON["done"], C["ok"]) if st == "completed"
+    active = [x for x in agents if x.get("status") in ("pending", "running", "waiting")]
+    out.append(header("agent", "에이전트", len(active), bool(agents)))
+    for x in agents:
+        st = x.get("status")
+        mark, color = ((ICON["running"], C["warn"]) if x in active else (ICON["done"], C["ok"]) if st == "completed"
                        else (ICON["failed"], C["bad"]) if st in ("failed", "killed") else (ICON["idle"], C["dim"]))
-        text = cut(f"{a.get('type') or ''} {a.get('label') or ''}".strip(), width - 3)
-        out.append(f" {fg(color)}{mark}{R} {fg(C['stat_fg'] if a in active else C['stat_label'])}{text}{R}")
+        text = cut(f"{x.get('type') or ''} {x.get('label') or ''}".strip(), w - 2)
+        out.append(row(a, f"{fg(color)}{mark}{R} {fg(C['stat_fg'] if x in active else C['stat_label'])}{text}"))
+    out.append("")
 
+    a = ACCENT["shell"]
     tasks = feed.get("tasks") or []
     running = [t for t in tasks if t.get("isRunning")]
-    out += ["", header(ICON["shell"], "백그라운드", len(running), width)]
-    if not tasks: out.append(f" {fg(C['dim'])}없음{R}")
+    out.append(header("shell", "백그라운드", len(running), bool(tasks)))
     for t in tasks:
         on = t.get("isRunning")
-        text = cut(t.get("label") or "", width - 3)
-        out.append(f" {fg(C['warn'] if on else C['ok'])}{ICON['running'] if on else ICON['done']}{R} "
-                   f"{fg(C['stat_fg'] if on else C['stat_label'])}{text}{R}")
+        text = cut(t.get("label") or "", w - 2)
+        out.append(row(a, f"{fg(C['warn'] if on else C['ok'])}{ICON['running'] if on else ICON['done']}{R} "
+                          f"{fg(C['stat_fg'] if on else C['stat_label'])}{text}"))
     return out[:rows]
+
+
+def code_stamp():
+    """When this file and statusline.py were last saved."""
+    try: return tuple(os.stat(os.path.join(HERE, f)).st_mtime for f in ("side.py", "statusline.py"))
+    except Exception: return None
+
+
+def compiles():
+    try:
+        for f in ("side.py", "statusline.py"):
+            path = os.path.join(HERE, f)
+            with open(path, encoding="utf-8") as fh: compile(fh.read(), path, "exec")
+        return True
+    except Exception: return False
 
 
 def main():
@@ -199,7 +236,8 @@ def main():
     redraw = {"force": True}
     signal.signal(signal.SIGWINCH, lambda *_: redraw.update(force=True))
 
-    fitted, last, ended_at = False, None, None
+    fitted, last, ended_at = "--fitted" in sys.argv, None, None
+    stamp = code_stamp()
     fed, fed_at, woke = None, time.time(), time.time()
     alive = os.path.join(FEED_DIR, f"{key}.alive")
     while True:
@@ -224,6 +262,11 @@ def main():
         if feed.get("ended"):
             ended_at = ended_at or time.time()
             if time.time() - ended_at > 3: leave()
+        if code_stamp() != stamp:                              # saved: start again on the new code, same screen and split
+            stamp = code_stamp()
+            if compiles():
+                sys.stdout.flush()
+                os.execv(sys.executable, [sys.executable, os.path.realpath(__file__), key] + (["--fitted"] if fitted else []))
         time.sleep(TICK)
 
 
