@@ -77,6 +77,27 @@ def fit_width(term_id):
         per_col = amount / moved
 
 
+def set_echo(is_on):
+    """Turn the keyboard's echo and line editing on or off. Off, a key or a wheel turn in the panel
+    prints nothing over it. Ctrl+C still closes the panel. Echo goes back on as the panel leaves,
+    even after a restart on new code (exec keeps the tty's settings, not what we saved)."""
+    try:
+        fd = sys.stdin.fileno()
+        if not os.isatty(fd): return
+        attrs = termios.tcgetattr(fd)
+        flags = termios.ECHO | termios.ICANON
+        attrs[3] = attrs[3] | flags if is_on else attrs[3] & ~flags
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    except Exception: pass
+
+
+def drop_input():
+    """Discard what was typed or scrolled into the panel: nothing reads it."""
+    try:
+        if os.isatty(sys.stdin.fileno()): termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+    except Exception: pass
+
+
 def is_gone(pid):
     """Whether the Claude Code process `pid` has ended. Unknown (no pid) is not gone."""
     if not isinstance(pid, int) or pid <= 1: return False
@@ -220,8 +241,10 @@ def main():
     if len(sys.argv) < 2 or not re.fullmatch(r"[\w-]+", sys.argv[1]):
         sys.stdout.write("usage: side.py <key>   (the side-panel mod's /side starts it)\n"); return 2
     key = sys.argv[1]
-    sys.stdout.write("\033]2;side\007\033[?1049h\033[?25l")   # title, alternate screen, no cursor
+    # title, alternate screen, no cursor, and the wheel no longer turned into arrow keys there (mode 1007)
+    sys.stdout.write("\033]2;side\007\033[?1049h\033[?25l\033[?1007l")
     sys.stdout.flush()
+    set_echo(False)
 
     term = {"id": ""}
 
@@ -229,7 +252,8 @@ def main():
         for ext in ("json", "alive"):                          # the feed is done with once the panel is
             try: os.unlink(os.path.join(FEED_DIR, f"{key}.{ext}"))
             except Exception: pass
-        sys.stdout.write("\033[?25h\033[?1049l"); sys.stdout.flush()
+        set_echo(True)
+        sys.stdout.write("\033[?1007h\033[?25h\033[?1049l"); sys.stdout.flush()
         close_split(term["id"])
         sys.exit(0)
     signal.signal(signal.SIGINT, leave); signal.signal(signal.SIGTERM, leave); signal.signal(signal.SIGHUP, leave)
@@ -253,6 +277,7 @@ def main():
         if now - fed_at > QUIET: leave()
         if not fitted and feed.get("termId"):
             fit_width(feed["termId"]); fitted = True
+        drop_input()
         cols, rows, _ = term_size()
         lines = frame(feed, max(10, cols), max(1, rows))
         text = "\033[H" + "\n".join(line + "\033[K" for line in lines) + "\033[J"
