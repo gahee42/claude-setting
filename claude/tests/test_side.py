@@ -594,6 +594,37 @@ class PrClickTests(unittest.TestCase):
             popen.assert_not_called()
 
 
+class ArtifactClickTests(unittest.TestCase):
+    """A click on an artifact's row opens the artifact in the browser: in Ghostty the panel takes the clicks,
+    so the title's OSC 8 link never gets its Cmd+click."""
+
+    def setUp(self):
+        self.arts = [[f"https://claude.ai/code/artifact/a{n}", f"아티팩트 {n}"] for n in range(1, 9)]   # oldest first
+        for context in (patch.object(side.sl, "session_title", return_value="세션 T0"),
+                        patch.object(side.sl, "session_outputs", return_value=([], self.arts, []))):
+            context.start()
+            self.addCleanup(context.stop)
+
+    def test_each_shown_artifact_row_opens_its_artifact_newest_first(self):
+        targets = {}
+        lines = side.frame(dict(sessionId="demo", at=side.time.time() * 1000), 34, 40, [], targets)
+        plain = [side.sl.ANSI.sub("", line) for line in lines]
+        opens = {line: action[1] for line, cells in targets.items() for _, _, action in cells if action[0] == "open"}
+        self.assertEqual(len(opens), side.ART_MAX)
+        titles = dict(self.arts)
+        for line, url in opens.items():
+            self.assertIn(titles[url], plain[line])
+            for column in (1, 5, 34):                          # the bar, the title, the row's far end
+                self.assertEqual(side.hit(targets, column, line), ("open", url))
+        self.assertEqual([opens[k] for k in sorted(opens)], [a[0] for a in reversed(self.arts)][:side.ART_MAX])
+        more = max(opens) + 1                                  # the +N row under them goes nowhere
+        self.assertIn("+2", plain[more])
+        self.assertIsNone(side.hit(targets, 5, more))
+        with patch.object(side.subprocess, "Popen") as popen:   # open_url takes an artifact's address too
+            side.open_url(self.arts[0][0])
+            self.assertEqual(popen.call_args.args[0], ["open", self.arts[0][0]])
+
+
 class CopySidTests(unittest.TestCase):
     """A click on the session id pill copies the whole id; the pill shows its first 8 characters."""
 
