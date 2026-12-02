@@ -42,10 +42,9 @@ CHARACTER_ICONS = True    # Ghostty: draw character pictures in the same two col
 # Main cast first, then supporting and Mermaid Island characters. Sources: assets/chiikawa/README.md.
 CHARACTERS = ("chiikawa hachiware usagi momonga kurimanju rakko shisa kani pochette labor ramen pajamas "
               "anoko dekatsuyo ode goblin shimajiro siren hitohafutaba mermaid").split()
-# Original TV buttons use (0, 0, 90, 112) to omit their names. None draws a complete shop portrait;
-# movie rectangles select the characters above the captions, with larger faces for the tall figures.
-CHARACTER_CROPS = dict(anoko=None, dekatsuyo=None, ode=None, goblin=None,
-                      shimajiro=(64, 0, 128, 120), siren=(0, 0, 196, 180),
+# Transparent cutouts and shop portraits use the complete image. Movie rectangles omit captions
+# and show larger faces for the tall figures.
+CHARACTER_CROPS = dict(shimajiro=(64, 0, 128, 120), siren=(0, 0, 196, 180),
                       hitohafutaba=(0, 48, 252, 192), mermaid=(0, 80, 252, 144))
 BUSY_SIGN, IDLE_SIGN = "💦", "💤"   # beside a critter: its session works / waits for you
 CRITTER_HOLD = 30         # seconds a session may be missing from Ghostty's list and still keep its critter
@@ -266,7 +265,7 @@ def character_image(name):
 def portrait_layer(portraits, uploaded):
     """Place pictures after the text so its erase-line commands cannot erase them. Keep pixel data in
     the terminal, clear old placements on every redraw (including folding and shorter lists), and never
-    move the text cursor or request replies. Source rectangles omit the buttons' printed names.
+    move the text cursor or request replies. Movie source rectangles omit their printed names.
     `portraits` contains only visible image positions: (zero-based line, one-based column, name).
     Kitty graphics protocol: https://sw.kovidgoyal.net/kitty/graphics-protocol/
     """
@@ -281,7 +280,7 @@ def portrait_layer(portraits, uploaded):
                 keys = f"a=t,f=100,i={image_id},q=2," if offset == 0 else ""
                 out.append(f"\033_G{keys}m={int(offset + 4096 < len(data))};{chunk}\033\\")
             uploaded.add(image_id)
-        crop = CHARACTER_CROPS.get(name, (0, 0, 90, 112))
+        crop = CHARACTER_CROPS.get(name)
         area = ",".join(f"{key}={value}" for key, value in zip("xywh", crop)) + "," if crop else ""
         out.append(f"\033[{line + 1};{column}H"
                    f"\033_Ga=p,i={image_id},p={placement},c=2,r=1,{area}C=1,q=2;\033\\")
