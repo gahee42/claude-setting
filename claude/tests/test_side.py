@@ -594,6 +594,65 @@ class PrClickTests(unittest.TestCase):
             popen.assert_not_called()
 
 
+class CopySidTests(unittest.TestCase):
+    """A click on the session id pill copies the whole id; the pill shows its first 8 characters."""
+
+    SID = "0123abcd-4567-89ab-cdef-0123456789ab"
+
+    def setUp(self):
+        for context in (patch.object(side.sl, "session_title", return_value="세션 제목"),
+                        patch.object(side.sl, "session_outputs", return_value=([], [], []))):
+            context.start()
+            self.addCleanup(context.stop)
+        self.feed = dict(sessionId=self.SID, at=side.time.time() * 1000)
+
+    def pill_line(self, lines):
+        return next(i for i, line in enumerate(lines) if self.SID[:8] in side.sl.ANSI.sub("", line))
+
+    def test_the_pill_copies_the_whole_id_and_the_button_still_folds(self):
+        targets = {}
+        lines = side.frame(self.feed, 34, 40, [], targets)
+        at = self.pill_line(lines)
+        plain = side.sl.ANSI.sub("", lines[at])
+        self.assertNotIn(self.SID, plain)                       # the pill keeps showing 8 characters
+        pill_end = plain.index(self.SID[:8]) + 8 + 1            # the id's last column and the round cap after it
+        for column in (1, 4, pill_end):
+            self.assertEqual(side.hit(targets, column, at), ("copy", self.SID))
+        self.assertIsNone(side.hit(targets, pill_end + 1, at))
+        self.assertEqual(side.hit(targets, 34, at), ("fold",))
+        self.assertNotIn("복사됨", plain)
+
+    def test_no_click_no_copy_outside_ghostty(self):
+        targets = {}
+        side.frame(self.feed, 34, 40, None, targets)
+        self.assertFalse(any(action[0] == "copy" for cells in targets.values() for _, _, action in cells))
+
+    def test_after_a_copy_the_pill_says_so_and_still_fits(self):
+        targets = {}
+        lines = side.frame(self.feed, 34, 40, [], targets, copied=True)
+        at = self.pill_line(lines)
+        self.assertIn("✓ 복사됨", side.sl.ANSI.sub("", lines[at]))
+        self.assertLessEqual(side.vlen(lines[at]), 34)
+        self.assertEqual(side.hit(targets, 34, at), ("fold",))
+        self.assertEqual(side.hit(targets, 1, at), ("copy", self.SID))
+        narrow = side.frame(self.feed, 20, 40, [], {}, copied=True)   # no room: the note stays out, the button stays
+        line = side.sl.ANSI.sub("", narrow[self.pill_line(narrow)])
+        self.assertNotIn("복사됨", line)
+        self.assertIn("접기", line)
+
+    def test_copy_text_uses_pbcopy_then_falls_back_to_osc_52(self):
+        with patch.object(side.subprocess, "run") as run, patch.object(side.sys, "stdout") as out:
+            run.return_value.returncode = 0
+            side.copy_text(self.SID)
+            self.assertEqual(run.call_args.args[0], ["pbcopy"])
+            self.assertEqual(run.call_args.kwargs["input"], self.SID)
+            out.write.assert_not_called()
+            run.side_effect = FileNotFoundError                 # no pbcopy (not a Mac)
+            side.copy_text(self.SID)
+            sent = out.write.call_args.args[0]
+        self.assertEqual(sent, f"\033]52;c;{base64.b64encode(self.SID.encode()).decode()}\007")
+
+
 STATUS = {
     "session_id": "S1", "workspace": {"current_dir": "/work/app"},
     "model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5 (1M context)"}, "effort": {"level": "xhigh"},
