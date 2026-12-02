@@ -13,11 +13,15 @@ feed has stood still for QUIET seconds (the mod was turned off). Ctrl+C closes i
 A saved change to this file or statusline.py restarts the panel in place, so open panels draw the new code.
 In Ghostty the last section lists every Claude Code session open in any Ghostty window, read from the
 terminals' titles; a click on one brings its window to the front, on whichever display it is.
+The chevron at the right of the session id folds the panel as narrow as Ghostty lets a split go (a tenth
+of it and its neighbour): a strip of the sessions' marks and short titles, each still a click to its
+window; a click anywhere else on the strip unfolds it.
 """
 import fcntl, importlib.util, json, os, re, select, signal, struct, subprocess, sys, termios, time
 
 # ---------- user knobs ----------
 WIDTH = 34                # columns the split is sized to when it opens
+FOLDED = 1                # columns asked for when folded; Ghostty stops at a tenth of the split and its neighbour
 TICK = 1.0                # seconds between redraws
 ART_MAX = 6               # artifacts listed, newest first
 PR_MAX = 6                # PRs listed, newest first
@@ -39,7 +43,7 @@ spec = importlib.util.spec_from_file_location("statusline", os.path.join(HERE, "
 sl = importlib.util.module_from_spec(spec); spec.loader.exec_module(sl)
 R, C, fg, vlen, render = sl.R, sl.C, sl.fg, sl.vlen, sl.render
 ICON = dict(title=sl.I_TITLE, sid=sl.I_SID, art=sl.I_ART, pr=sl.I_PR, agent=sl.I_AGENT, shell="\uf120", skill="\uf0d0",
-            sess="\uf2d0",
+            sess="\uf2d0", fold="\uf053", unfold="\uf054",
             running="\uf110", done="\uf00c", failed="\uf00d", idle="\uf28b")
 
 
@@ -63,14 +67,14 @@ def osa(script):
     except Exception: return False
 
 
-def fit_width(term_id):
-    """Move the divider on our right until this split is WIDTH columns. Ghostty resizes by pixels, so
+def fit_width(term_id, width=WIDTH):
+    """Move the divider on our right until this split is `width` columns. Ghostty resizes by pixels, so
     measure what one step did and correct; a few steps land within a column."""
     if not re.fullmatch(r"[\w-]+", term_id or ""): return
     per_col = None
     for _ in range(6):
         cols, _, xpix = term_size()
-        diff = cols - WIDTH
+        diff = cols - width
         if abs(diff) <= 1: return
         if per_col is None: per_col = (xpix / cols / 2) if xpix and cols else 4.0   # pixels to points, first guess
         amount = max(1, min(4000, round(abs(diff) * per_col)))
@@ -99,9 +103,9 @@ def set_echo(is_on):
 MOUSE = re.compile(rb"\033\[<(\d+);(\d+);(\d+)([Mm])")      # a click as the terminal reports it (SGR, mode 1006)
 
 
-def clicked_rows(timeout, buf):
-    """Wait up to `timeout` seconds for input and return the rows (1 = top) where the left button was let
-    go. Keys and wheel turns are read and dropped. `buf` keeps a report cut in two between reads."""
+def clicks(timeout, buf):
+    """Wait up to `timeout` seconds for input and return [(column, row)] (1 = left, top) where the left
+    button was let go. Keys and wheel turns are read and dropped. `buf` keeps a report cut in two between reads."""
     fd = sys.stdin.fileno()
     try:
         if not os.isatty(fd): time.sleep(timeout); return []
@@ -109,14 +113,15 @@ def clicked_rows(timeout, buf):
         data = buf.pop() + os.read(fd, 4096) if buf else os.read(fd, 4096)
     except Exception:
         time.sleep(timeout); return []
-    rows, end = [], 0
+    found, end = [], 0
     for m in MOUSE.finditer(data):
-        button, row, end = int(m.group(1)), int(m.group(3)), m.end()
-        if m.group(4) == b"m" and button & 0xE3 == 0: rows.append(row)   # left button let go, not a wheel or a drag
+        button, end = int(m.group(1)), m.end()
+        if m.group(4) == b"m" and button & 0xE3 == 0:          # left button let go, not a wheel or a drag
+            found.append((int(m.group(2)), int(m.group(3))))
     rest = data[end:]
     at = rest.rfind(b"\033")
     if at >= 0 and len(rest) - at < 32: buf.append(rest[at:])
-    return rows
+    return found
 
 
 # Every Ghostty terminal: window id, terminal id, title. Unit separators, so a title can hold anything else.
@@ -237,8 +242,8 @@ def more(accent, n):
 
 
 def frame(feed, width, rows, sessions=None, targets=None):
-    """The panel's lines. `sessions` (Ghostty's, from session_rows) adds the last section; each of its
-    rows' line index goes into `targets` with the terminal a click on it focuses."""
+    """The panel's lines. `sessions` (Ghostty's, from session_rows) adds the last section and the fold
+    chevron. `targets` gets what a click does per line index: (first column it answers at, action)."""
     if targets is None: targets = {}
     sid = feed.get("sessionId") or ""
     out = []
@@ -248,7 +253,11 @@ def frame(feed, width, rows, sessions=None, targets=None):
     title = own or "(제목 아직 없음)"
     for line in wrap(f"{ICON['title']} {title}" if sl.RIGHT_ICONS else title, width, 3):
         out.append(f"\033[1m{fg(C['title_fg'])}{line}{R}")
-    out.append(render([(C["model_bg"], C["model_fg"], (f"{ICON['sid']} " if sl.RIGHT_ICONS else "sid ") + sid[:8])]))
+    pill = render([(C["model_bg"], C["model_fg"], (f"{ICON['sid']} " if sl.RIGHT_ICONS else "sid ") + sid[:8])])
+    if sessions is not None:                                   # clicks reach us: the fold chevron at the right
+        targets[len(out)] = (width - 2, ("fold",))
+        pill += " " * max(1, width - 1 - vlen(pill)) + f"{fg(C['stat_label'])}{ICON['fold']}{R}"
+    out.append(pill)
     out.append(f"{fg(RULE)}{'─' * width}{R}")
     if feed.get("ended"):
         out.append(f"{fg(C['dim'])}세션이 끝났어요.{R}")
@@ -314,9 +323,26 @@ def frame(feed, width, rows, sessions=None, targets=None):
             is_here = bool(own) and s["title"] == own          # this panel's own session
             mark = fg(C["dim"] if s["mark"] == IDLE_MARK else C["warn"]) + s["mark"] + R
             look = f"\033[1m{fg(C['title_fg'])}" if is_here else fg(C["stat_fg"])
-            targets[len(out)] = s["id"]
+            targets[len(out)] = (1, ("focus", s["id"]))
             out.append(row(a, f"{mark} {look}{cut(s['title'], w - 2)}"))
         if len(shown) < len(sessions): out.append(more(a, len(sessions) - len(shown)))
+    return out[:rows]
+
+
+def strip(feed, width, rows, sessions, targets):
+    """The folded panel: the unfold chevron, then each session's mark and as much of its title as fits,
+    this panel's session behind a bar. A row is a click to that session; `targets` as in frame()."""
+    own = sl.session_title(feed.get("sessionId") or "")
+    out = [f" {fg(C['stat_label'])}{ICON['unfold']}{R}", f"{fg(RULE)}{'─' * width}{R}"]
+    shown = sessions if len(sessions) <= rows - 2 else sessions[:max(0, rows - 3)]
+    for s in shown:
+        is_here = bool(own) and s["title"] == own
+        color = C["dim"] if s["mark"] == IDLE_MARK else C["warn"]
+        look = f"\033[1m{fg(C['title_fg'])}" if is_here else fg(C["stat_fg"])
+        name = f" {look}{cut(s['title'], width - 3)}" if width >= 5 else ""
+        targets[len(out)] = (1, ("focus", s["id"]))
+        out.append(f"{fg(ACCENT['sess']) + BAR if is_here else ' '}{R}{fg(color)}{s['mark']}{R}{name}{R}")
+    if len(shown) < len(sessions): out.append(f"{fg(C['stat_label'])}+{min(99, len(sessions) - len(shown))}{R}")
     return out[:rows]
 
 
@@ -361,6 +387,7 @@ def main():
     signal.signal(signal.SIGWINCH, lambda *_: redraw.update(force=True))
 
     fitted, last, ended_at = "--fitted" in sys.argv, None, None
+    folded = "--folded" in sys.argv
     stamp = code_stamp()
     fed, fed_at, woke = None, time.time(), time.time()
     alive = os.path.join(FEED_DIR, f"{key}.alive")
@@ -377,11 +404,12 @@ def main():
         if feed.get("at") != fed: fed, fed_at = feed.get("at"), now
         if now - fed_at > QUIET: leave()
         if not fitted and feed.get("termId"):
-            fit_width(feed["termId"]); fitted = True
+            fit_width(feed["termId"], FOLDED if folded else WIDTH); fitted = True
         cols, rows, _ = term_size()
         sessions = session_rows(ghostty_terms()) if in_ghostty else None
         targets = {}
-        lines = frame(feed, max(10, cols), max(1, rows), sessions, targets)
+        if folded and sessions is not None: lines = strip(feed, max(1, cols), max(1, rows), sessions, targets)
+        else: lines = frame(feed, max(10, cols), max(1, rows), sessions, targets)
         text = "\033[H" + "\n".join(line + "\033[K" for line in lines) + "\033[J"
         if text != last or redraw["force"]:
             sys.stdout.write(text); sys.stdout.flush()
@@ -393,11 +421,18 @@ def main():
             stamp = code_stamp()
             if compiles():
                 sys.stdout.flush()
-                os.execv(sys.executable, [sys.executable, os.path.realpath(__file__), key] + (["--fitted"] if fitted else []))
+                os.execv(sys.executable, [sys.executable, os.path.realpath(__file__), key]
+                         + (["--fitted"] if fitted else []) + (["--folded"] if folded else []))
         until = time.time() + TICK                             # till the next redraw, answer clicks as they come
         while (wait := until - time.time()) > 0:
-            for y in clicked_rows(wait, pending):
-                focus_terminal(targets.get(y - 1))
+            for x, y in clicks(wait, pending):
+                at, action = targets.get(y - 1) or (1, ("unfold",) if folded else None)
+                if x < at or not action: continue
+                if action[0] == "focus": focus_terminal(action[1])
+                elif action[0] in ("fold", "unfold"):           # a click on the strip, but on a mark, unfolds it
+                    folded = action[0] == "fold"
+                    fit_width(term["id"], FOLDED if folded else WIDTH)
+                    until = 0                                  # draw the new shape now
 
 
 if __name__ == "__main__":
