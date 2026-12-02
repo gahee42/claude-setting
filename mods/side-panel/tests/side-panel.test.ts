@@ -240,6 +240,17 @@ test('a headless run writes no waiting file: it would find the session that star
   expect(files).toEqual({})
 })
 
+test('a headless /side opens nothing: it would split the session that started it', async ($, on) => {
+  const { files, splits, copied, lookups } = world(on, {})
+  await $.session.start({ ...START, isInteractive: false })
+  const { text } = await $.command.run(RUN_SIDE)
+  expect(splits).toEqual([])
+  expect(lookups).toEqual([])
+  expect(copied).toEqual([])
+  expect(files).toEqual({})
+  expect(text).toContain('claude -p')
+})
+
 test('outside Ghostty no waiting file is written', async ($, on) => {
   const { files } = world(on, { env: { TERM_PROGRAM: 'iTerm.app' } })
   await $.session.start(START)
