@@ -12,8 +12,8 @@ closed it, when that Claude Code process is gone (killed, crashed: no end was wr
 feed has stood still for QUIET seconds (the mod was turned off). Ctrl+C closes it too.
 A saved change to this file or statusline.py restarts the panel in place, so open panels draw the new code.
 In Ghostty the last section shows every Claude Code session open in any Ghostty window, read from the
-terminals' titles, as a grid (SESS_GRID): a cell per session of its own Chiikawa character, a short title under
-it, and an orange line under that while it works, or a red "❗확인" while it waits on you to answer (a
+terminals' titles, as a grid (SESS_GRID): a cell per session of its own Chiikawa character (as big as
+PORTRAIT_BOX when every row fits so, else two columns), a short title under it, and an orange line under that while it works, or a red "❗확인" while it waits on you to answer (a
 permission prompt, a question: the mod writes FEED_DIR/waiting/<pid>.json then). Under the grid, the full title of the session the mouse
 is over (mode 1003 reports the moves), else of this panel's own. A click on a cell or that title brings the
 session's window to the front, on whichever display it is. This panel's own session comes first, on
@@ -60,6 +60,8 @@ HERE_BG = 23              # behind this panel's own session, first in the 세션
 SESS_GRID = True          # the 세션 section as a grid of characters with short titles; False: a row per session
 GRID_CELL = 10            # columns a session's cell takes in the grid; as many cells as fit make a row
 HOVER_HOLD = 10           # seconds the title under the grid stays on the session the mouse last went over
+PORTRAIT_BOX = (8, 3)     # columns and lines a character's picture may take in the grid, its own shape kept, when
+                          # every row fits that way (2 lines more a row for the title and the state); (2, 1): small
 # each section's colors (xterm-256): ACCENT for the bar beside its rows, counts, links; PILL behind its header
 ACCENT = dict(art=74, pr=141, skill=179, agent=176, shell=108, sess=152)
 PILL = dict(art=24, pr=61, skill=94, agent=96, shell=65, sess=30)
@@ -270,15 +272,45 @@ def character_image(name):
     return ""
 
 
+def cell_pixels():
+    """(width, height) of one terminal cell in pixels; (1, 2) where the terminal does not say."""
+    try:
+        rows, cols, xpix, ypix = struct.unpack("HHHH", fcntl.ioctl(sys.stdout.fileno(), termios.TIOCGWINSZ, b"\0" * 8))
+        if rows and cols and xpix and ypix: return xpix / cols, ypix / rows
+    except Exception: pass
+    return 1, 2
+
+
+@functools.cache
+def picture_size(name):
+    """(width, height) in pixels of what shows of a character's PNG: its CHARACTER_CROPS area, else the whole."""
+    crop = CHARACTER_CROPS.get(name)
+    if crop: return crop[2], crop[3]
+    try:
+        with open(os.path.join(HERE, "assets", "chiikawa", name + ".png"), "rb") as f: head = f.read(24)
+        return struct.unpack(">II", head[16:24])
+    except Exception: return 1, 1
+
+
+def picture_box(name, cols, lines):
+    """The columns and lines a character's picture takes inside `cols` x `lines` cells, keeping its shape."""
+    w, h = picture_size(name)
+    cw, ch = cell_pixels()
+    scale = min(cols * cw / max(1, w), lines * ch / max(1, h))
+    return max(1, min(cols, round(w * scale / cw))), max(1, min(lines, round(h * scale / ch)))
+
+
 def portrait_layer(portraits, uploaded):
     """Place pictures after the text so its erase-line commands cannot erase them. Keep pixel data in
     the terminal, clear old placements on every redraw (including folding and shorter lists), and never
     move the text cursor or request replies. Source rectangles frame faces and omit printed names.
-    `portraits` contains only visible image positions: (zero-based line, one-based column, name).
+    `portraits` contains only visible image positions: (zero-based line, one-based column, name), and after
+    them the columns and lines the picture takes where it is not 2 by 1.
     Kitty graphics protocol: https://sw.kovidgoyal.net/kitty/graphics-protocol/
     """
     out = ["\033_Ga=d,d=a,q=2;\033\\", "\0337"]
-    for placement, (line, column, name) in enumerate(portraits, 1):
+    for placement, (line, column, name, *size) in enumerate(portraits, 1):
+        cols, lines = size or (2, 1)
         data = character_image(name)
         if not data: continue
         image_id = 530000 + CHARACTERS.index(name)
@@ -291,7 +323,7 @@ def portrait_layer(portraits, uploaded):
         crop = CHARACTER_CROPS.get(name)
         area = ",".join(f"{key}={value}" for key, value in zip("xywh", crop)) + "," if crop else ""
         out.append(f"\033[{line + 1};{column}H"
-                   f"\033_Ga=p,i={image_id},p={placement},c=2,r=1,{area}C=1,q=2;\033\\")
+                   f"\033_Ga=p,i={image_id},p={placement},c={cols},r={lines},{area}C=1,q=2;\033\\")
     out.append("\0338")
     return "".join(out)
 
@@ -379,21 +411,32 @@ def grid(sessions, width, room, targets, top, hover, portraits=None):
     """The 세션 section as a grid, in at most `room` lines: a cell per session of its character, a short title under it,
     and an orange line under that while it works (under_line); this panel's own session first, its cell on HERE_BG. Under the
     grid, the full title of the session the mouse is over (`hover`, its terminal id), else of this panel's own.
+    The pictures take up to PORTRAIT_BOX when every row fits so, else two columns of one line.
     `top` is the panel line the grid starts at, for `targets` as in frame()."""
     if portraits is None: portraits = []
     a, w = ACCENT["sess"], width - 3
     per = max(1, w // GRID_CELL)
     cell = w // per
     rows = [sessions[i:i + per] for i in range(0, len(sessions), per)]
-    shown = rows[:max(0, (room - 3) // 3)]                     # 3 lines a row; the rule and 2 lines of title under them
+    box_cols, box_lines = PORTRAIT_BOX
+    big = (box_lines > 1 and cell >= box_cols and any(s.get("portrait") for s in sessions)
+           and len(rows) * (box_lines + 2) + 3 <= room)
+    tall = box_lines + 2 if big else 3                         # lines a row: picture, short title, state
+    shown = rows[:max(0, (room - 3) // tall)]                  # the rule and 2 lines of title go under the rows
     out = []
     for cells in shown:
-        lines = [[], [], []]
+        lines = [[] for _ in range(tall)]
         for j, s in enumerate(cells):
-            icon = "  " if s.get("portrait") else s.get("critter") or badge(s)
-            if s.get("portrait"):
+            face = [""] * (tall - 2)
+            if big and s.get("portrait"):
+                cols, height = picture_box(s["portrait"], box_cols, box_lines)
+                portraits.append((top + len(out) + (box_lines - height) // 2, 4 + j * cell + (cell - cols) // 2,
+                                  s["portrait"], cols, height))
+            elif s.get("portrait"):
+                face[0] = "  "
                 portraits.append((top + len(out), 4 + j * cell + (cell - 2) // 2, s["portrait"]))
-            parts = [center(icon, cell),
+            else: face[(tall - 2) // 2] = s.get("critter") or badge(s)
+            parts = [center(f, cell) for f in face] + [
                      title_look(s) + center(short(s["title"], cell - 1), cell) + R,
                      under_line(s, cell)]
             for i, part in enumerate(parts): lines[i].append(lit(part, cell) if s.get("is_here") else part)
