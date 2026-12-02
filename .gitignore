@@ -1,3 +1,6 @@
+# oh-my-codex 가 Codex 세션마다 쓰는 로그 · 상태 · 작업 파일. 노트북마다 따로 생긴다.
+.omx/
+
 __pycache__/
 *.pyc
 .DS_Store
