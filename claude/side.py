@@ -30,6 +30,8 @@ The 접기 button at the right of the session id folds the panel as narrow as Gh
 of it and its neighbour): a strip of the sessions' characters and short titles, each still a click to its
 window; a click anywhere else on the strip unfolds it.
 In Ghostty a plain click on a PR's row opens the PR in the browser (clicks come to the panel there).
+In Ghostty a click on the session id pill copies the whole session id (the pill shows its first 8 characters),
+and "✓ 복사됨" stands beside it for COPIED_HOLD seconds.
 """
 import base64, fcntl, functools, importlib.util, itertools, json, os, re, select, signal, struct, subprocess, sys, termios, time
 
@@ -87,6 +89,7 @@ PILL = dict(art=24, pr=61, skill=94, agent=96, shell=65, usage=58, sess=30)
 BAR = "\u258e"            # ▎ the bar beside a section's rows
 RULE = 238                # the line under the title
 BUTTON_BG, BUTTON_FG = 238, 252   # the 접기 / 펼치기 buttons
+COPIED_HOLD = 2           # seconds "✓ 복사됨" stays beside the session id after a click copied it
 
 FEED_DIR = os.path.expanduser("~/.claude/side")
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -574,6 +577,15 @@ def open_url(url):
     except Exception: pass
 
 
+def copy_text(text):
+    """Put `text` on the clipboard: macOS `pbcopy`, else OSC 52 to this terminal (Ghostty takes it by default)."""
+    try:
+        if subprocess.run(["pbcopy"], input=text, text=True, timeout=2,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0: return
+    except Exception: pass
+    sys.stdout.write(f"\033]52;c;{base64.b64encode(text.encode()).decode()}\007"); sys.stdout.flush()
+
+
 def is_gone(pid):
     """Whether the Claude Code process `pid` has ended. Unknown (no pid) is not gone."""
     if not isinstance(pid, int) or pid <= 1: return False
@@ -758,9 +770,10 @@ def usage_block(st, width):
     return out
 
 
-def frame(feed, width, rows, sessions=None, targets=None, hover=None, portraits=None):
-    """The panel's lines. `sessions` (Ghostty's, from session_rows) adds the last section and the fold
-    button; `hover`, the terminal id of the session the mouse is over, picks the title under the grid.
+def frame(feed, width, rows, sessions=None, targets=None, hover=None, portraits=None, copied=False):
+    """The panel's lines. `sessions` (Ghostty's, from session_rows) adds the last section, the fold
+    button and the click that copies the session id; `copied` puts "✓ 복사됨" beside the id. `hover`,
+    the terminal id of the session the mouse is over, picks the title under the grid.
     `targets` gets what the mouse answers to per line index: [(first column, last column, action)]."""
     if targets is None: targets = {}
     if portraits is None: portraits = []
@@ -773,9 +786,11 @@ def frame(feed, width, rows, sessions=None, targets=None, hover=None, portraits=
     for line in wrap(f"{ICON['title']} {title}" if sl.RIGHT_ICONS else title, width, 3):
         out.append(f"\033[1m{fg(C['title_fg'])}{line}{R}")
     pill = render([(C["model_bg"], C["model_fg"], (f"{ICON['sid']} " if sl.RIGHT_ICONS else "sid ") + sid[:8])])
-    if sessions is not None:                                   # clicks reach us: the 접기 button at the right
+    if sessions is not None:                                   # clicks reach us: the id copies, the 접기 button at the right
         button = render([(BUTTON_BG, BUTTON_FG, "‹ 접기")])   # plain ‹, not a font icon: shows in any font
-        targets[len(out)] = [(width - vlen(button) + 1, width, ("fold",))]
+        targets[len(out)] = [(1, vlen(pill), ("copy", sid)), (width - vlen(button) + 1, width, ("fold",))]
+        note = f" {fg(C['ok'])}✓ 복사됨{R}"
+        if copied and vlen(pill + note) + 1 + vlen(button) <= width: pill += note
         pill += " " * max(1, width - vlen(pill) - vlen(button)) + button
     out.append(pill)
     status, status_at = read_status(sid)
@@ -943,6 +958,7 @@ def main():
     targets, pending = {}, []                                  # what the mouse answers to per line; a cut report
     uploaded = set()                                          # character PNGs already stored in this terminal
     hover = {"id": None, "at": 0.0}                            # the session the mouse last went over in the grid, and when
+    copied_at = 0.0                                            # when a click last copied the session id
     prune_status()
     while True:
         try: open(alive, "a").close(); os.utime(alive)       # heartbeat: the mod stops feeding once this goes quiet
@@ -966,7 +982,8 @@ def main():
             sessions = group_repos(own_first(sessions, terms, feed, sl.session_title(feed.get("sessionId") or "")))
         targets, portraits = {}, []
         if folded and sessions is not None: lines = strip(feed, max(1, cols), max(1, rows), sessions, targets, portraits)
-        else: lines = frame(feed, max(10, cols), max(1, rows), sessions, targets, hovered(hover), portraits)
+        else: lines = frame(feed, max(10, cols), max(1, rows), sessions, targets, hovered(hover), portraits,
+                            time.time() - copied_at < COPIED_HOLD)
         text = "\033[H" + "\n".join(line + "\033[K" for line in lines) + "\033[J"
         snapshot = (text, tuple(portraits))
         if snapshot != last or redraw["force"]:
@@ -995,6 +1012,9 @@ def main():
                 if not action: continue
                 if action[0] == "focus": focus_terminal(action[1])
                 elif action[0] == "open": open_url(action[1])
+                elif action[0] == "copy":
+                    copy_text(action[1])
+                    copied_at, until = time.time(), 0          # show "✓ 복사됨" now
                 elif action[0] in ("fold", "unfold"):           # a click on the strip, but on a mark, unfolds it
                     folded = action[0] == "fold"
                     fit_width(term["id"], FOLDED if folded else WIDTH)
