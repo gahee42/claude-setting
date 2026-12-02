@@ -7,6 +7,7 @@ The side-panel mod's /side opens it (Ghostty: a split to the left, sized to WIDT
 Ghostty terminal id of this split, the session's Claude Code pid, and the agents and background tasks
 the engine lists. The
 title, artifacts, PRs and skills come from statusline.py's own readers and caches, so the two agree.
+The top line is the email of the Claude account logged in on this machine (ACCOUNT_LINE), from ACCOUNT_FILE.
 Under the session id, what the status line showed for this session: the model and effort with the cost and time,
 the repository and branch, and the context window's gauge; above the 세션 section, 사용량, the 5h, 7d and per-model
 weekly limits: statusline.py keeps what Claude Code hands it in ~/.claude/side/status/<session>.json.
@@ -40,6 +41,7 @@ import base64, fcntl, functools, importlib.util, itertools, json, os, re, select
 WIDTH = 34                # columns the split is sized to when it opens
 FOLDED = 1                # columns asked for when folded; Ghostty stops at a tenth of the split and its neighbour
 TICK = 1.0                # seconds between redraws
+ACCOUNT_LINE = True       # the top line: the email of the Claude account logged in on this machine
 ART_MAX = 6               # artifacts listed, newest first
 PR_MAX = 6                # PRs listed, newest first
 SKILL_MAX = 8             # skills listed, most recently used first
@@ -93,6 +95,7 @@ BUTTON_BG, BUTTON_FG = 238, 252   # the 접기 / 펼치기 buttons
 COPIED_HOLD = 2           # seconds "✓ 복사됨" stays beside the session id after a click copied it
 
 FEED_DIR = os.path.expanduser("~/.claude/side")
+ACCOUNT_FILE = os.path.expanduser("~/.claude.json")     # Claude Code's own settings: oauthAccount is who is logged in
 HERE = os.path.dirname(os.path.realpath(__file__))
 
 spec = importlib.util.spec_from_file_location("statusline", os.path.join(HERE, "statusline.py"))
@@ -100,13 +103,31 @@ sl = importlib.util.module_from_spec(spec); spec.loader.exec_module(sl)
 R, C, fg, vlen, render = sl.R, sl.C, sl.fg, sl.vlen, sl.render
 ICON = dict(title=sl.I_TITLE, sid=sl.I_SID, art=sl.I_ART, pr=sl.I_PR, agent=sl.I_AGENT, shell="\uf120", skill="\uf0d0",
             sess="\uf2d0", usage=sl.I_USAGE, dir=sl.I_DIR, branch=sl.I_BRANCH,
-            running="\uf110", done="\uf00c", failed="\uf00d", idle="\uf28b")
+            running="\uf110", done="\uf00c", failed="\uf00d", idle="\uf28b", account="\uf007")
 
 
 def read_feed(key):
     try:
         with open(os.path.join(FEED_DIR, f"{key}.json"), encoding="utf-8") as f: return json.load(f)
     except Exception: return None
+
+
+_account = {"at": None, "email": ""}
+
+
+def account_email():
+    """The email of the Claude account logged in on this machine, from ACCOUNT_FILE; "" when there is none.
+    Read again only when the file changes: Claude Code rewrites it often and it holds every project's history."""
+    try: at = os.stat(ACCOUNT_FILE).st_mtime_ns
+    except OSError: return ""
+    if at == _account["at"]: return _account["email"]
+    try:
+        with open(ACCOUNT_FILE, encoding="utf-8") as f: data = json.load(f)
+    except Exception: return _account["email"]               # caught mid-write: the last one, and read again next time
+    who = data.get("oauthAccount") if isinstance(data, dict) else None
+    email = who.get("emailAddress") if isinstance(who, dict) else None
+    _account.update(at=at, email=email if isinstance(email, str) else "")
+    return _account["email"]
 
 
 def term_size():
@@ -780,8 +801,12 @@ def frame(feed, width, rows, sessions=None, targets=None, hover=None, portraits=
     if portraits is None: portraits = []
     sid = feed.get("sessionId") or ""
     out = []
+    email = account_email() if ACCOUNT_LINE else ""
+    if email:                                                  # the very top: which account this machine is logged in as
+        text = f"{ICON['account']} {email}" if sl.RIGHT_ICONS else email
+        out.append(f"{fg(C['stat_label'])}{cut(text, width)}{R}")
     if not sid:
-        return [f"{fg(C['dim'])}세션 정보를 기다리는 중…{R}"]
+        return out + [f"{fg(C['dim'])}세션 정보를 기다리는 중…{R}"]
     own = sl.session_title(sid)                                # kept: `title` is reused below
     title = own or "(제목 아직 없음)"
     for line in wrap(f"{ICON['title']} {title}" if sl.RIGHT_ICONS else title, width, 3):
