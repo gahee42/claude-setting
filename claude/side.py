@@ -19,11 +19,14 @@ is over (mode 1003 reports the moves), else of this panel's own. A click on a ce
 session's window to the front, on whichever display it is. This panel's own session comes first, on
 HERE_BG: the terminal the panel split from, which the feed names, else the one session in the
 panel's own Ghostty tab, else the one whose title is this session's title.
+The sessions come grouped by repository (SESS_REPOS), each group under a line with the repository's name: the
+repository of the folder Ghostty says the session's terminal is in, a worktree's or a subfolder's counted as
+the repository it belongs to. This panel's own session's repository comes first, the rest in Ghostty's order.
 The 접기 button at the right of the session id folds the panel as narrow as Ghostty lets a split go (a tenth
 of it and its neighbour): a strip of the sessions' characters and short titles, each still a click to its
 window; a click anywhere else on the strip unfolds it.
 """
-import base64, fcntl, functools, importlib.util, json, os, re, select, signal, struct, subprocess, sys, termios, time
+import base64, fcntl, functools, importlib.util, itertools, json, os, re, select, signal, struct, subprocess, sys, termios, time
 
 # ---------- user knobs ----------
 WIDTH = 34                # columns the split is sized to when it opens
@@ -58,6 +61,7 @@ WAIT_SIGN = "❗"           # beside a critter: its session stopped mid-task til
 CRITTER_HOLD = 30         # seconds a session may be missing from Ghostty's list and still keep its critter
 HERE_BG = 23              # behind this panel's own session, first in the 세션 list (xterm-256)
 SESS_GRID = True          # the 세션 section as a grid of characters with short titles; False: a row per session
+SESS_REPOS = True         # the 세션 section grouped by repository, a line with its name over each; False: one list
 GRID_CELL = 10            # columns a session's cell takes in the grid; as many cells as fit make a row
 HOVER_HOLD = 10           # seconds the title under the grid stays on the session the mouse last went over
 PORTRAIT_BOX = (8, 3)     # columns and lines a character's picture may take in the grid, its own shape kept, when
@@ -159,7 +163,8 @@ def mouse(timeout, buf):
     return found
 
 
-# Every Ghostty terminal: window id, tab id, terminal id, title. Unit separators, so a title can hold anything else.
+# Every Ghostty terminal: window id, tab id, terminal id, title, working directory ("" where Ghostty has none).
+# Unit separators, so a title can hold anything else.
 LIST_SCRIPT = "\n".join([
     "set sep to character id 31",
     'set out to ""',
@@ -169,7 +174,12 @@ LIST_SCRIPT = "\n".join([
     "    repeat with b in every tab of w",
     "      set bid to id of b",
     "      repeat with t in every terminal of b",
-    "        set out to out & wid & sep & bid & sep & (id of t) & sep & (name of t) & linefeed",
+    '        set wd to ""',
+    "        try",
+    "          set wd to working directory of t",
+    '          if wd is missing value then set wd to ""',
+    "        end try",
+    "        set out to out & wid & sep & bid & sep & (id of t) & sep & (name of t) & sep & wd & linefeed",
     "      end repeat",
     "    end repeat",
     "  end repeat",
@@ -179,10 +189,10 @@ LIST_SCRIPT = "\n".join([
 
 
 def ghostty_terms():
-    """[(window id, tab id, terminal id, title)] of every Ghostty terminal; [] outside Ghostty. Asked at most every
-    SESSIONS_EVERY seconds: the open panels share one answer in FEED_DIR."""
+    """[(window id, tab id, terminal id, title, working directory)] of every Ghostty terminal; [] outside Ghostty.
+    Asked at most every SESSIONS_EVERY seconds: the open panels share one answer in FEED_DIR."""
     if os.environ.get("TERM_PROGRAM") != "ghostty": return []   # asking Ghostty would launch it
-    path = os.path.join(FEED_DIR, "ghostty-tabs.txt")            # not ghostty-terms.txt: that one has no tab
+    path = os.path.join(FEED_DIR, "ghostty-dirs.txt")            # not ghostty-tabs.txt: that one has no folder
     text = None
     try:
         if time.time() - os.stat(path).st_mtime < SESSIONS_EVERY:
@@ -198,17 +208,71 @@ def ghostty_terms():
             with open(tmp, "w", encoding="utf-8") as f: f.write(text)
             os.replace(tmp, path)
         except Exception: pass
-    return [tuple(p) for p in (line.split("\x1f") for line in text.splitlines()) if len(p) == 4]
+    return [tuple(p) for p in (line.split("\x1f") for line in text.splitlines()) if len(p) == 5]
 
 
 def session_rows(terms):
     """The Claude Code sessions among Ghostty's terminals: a title that opens with a mark (✳ waiting for
     you, a spinner while it works) and a space. Grouped by window, each window's in Ghostty's order."""
     out = []
-    for window, tab, term_id, title in terms:
+    for window, tab, term_id, title, folder in terms:
         if len(title) < 3 or title[1] != " " or title[0].isalnum() or title[0] in "~/.": continue
-        out.append(dict(window=window, tab=tab, id=term_id, mark=title[0], title=title[2:].strip()))
+        out.append(dict(window=window, tab=tab, id=term_id, mark=title[0], title=title[2:].strip(), dir=folder))
     return sorted(out, key=lambda s: s["window"])             # stable: a window's own order is kept
+
+
+@functools.cache
+def repo_root(path):
+    """The repository folder `path` is in, as its main checkout: a worktree, under .claude/worktrees or
+    anywhere, and a subfolder come out as the repository they belong to. A folder in no repository stands for
+    itself; "" stays "". Kept per folder for the panel's life: a folder seldom changes repository."""
+    if not path: return ""
+    at = os.path.normpath(path)
+    while True:
+        dot = os.path.join(at, ".git")
+        if os.path.isdir(dot): return at
+        if os.path.isfile(dot):                                 # a worktree: "gitdir: <main>/.git/worktrees/<name>"
+            try:
+                with open(dot, encoding="utf-8") as f: gitdir = f.read().strip().removeprefix("gitdir:").strip()
+            except OSError: return at
+            main = re.fullmatch(r"(.+)/\.git/worktrees/[^/]+", os.path.normpath(os.path.join(at, gitdir)))
+            return main.group(1) if main else at                # else a submodule: a repository of its own
+        up = os.path.dirname(at)
+        if up == at: return os.path.normpath(path)
+        at = up
+
+
+def repo_label(root):
+    """What the line over a repository's sessions calls it: its folder's name, ~ for the home folder."""
+    if not root: return "폴더 모름"
+    if root == os.path.expanduser("~"): return "~"
+    return os.path.basename(root) or root
+
+
+def group_repos(sessions):
+    """Set each session's "repo", the repository (repo_root) of the folder Ghostty says its terminal is in, and
+    bring each repository's sessions together. Repositories keep the order they first show up in, so this
+    panel's own session's (first, from own_first) leads; sessions Ghostty names no folder for go last. Within
+    a repository, sessions keep their order. SESS_REPOS off: the list stays as it is."""
+    if not SESS_REPOS: return sessions
+    place = {}
+    for s in sessions:
+        s["repo"] = repo_root(s.get("dir") or "")
+        place.setdefault(s["repo"], len(place))
+    return sorted(sessions, key=lambda s: (s["repo"] == "", place[s["repo"]]))
+
+
+def repo_runs(sessions):
+    """`sessions` cut where the repository changes: [(repository, [sessions])]. Repository None: not grouped."""
+    return [(repo, list(run)) for repo, run in itertools.groupby(sessions, key=lambda s: s.get("repo"))]
+
+
+def repo_line(root, count, width):
+    """The line over a repository's sessions, `width` columns: its name, how many sessions, and a rule."""
+    n = f" {count} "
+    name = short(repo_label(root), max(1, width - len(n) - 1))
+    return (f"\033[1m{fg(ACCENT['sess'])}{name}{R}{fg(C['stat_label'])}{n}"
+            f"{fg(RULE)}{'─' * max(0, width - vlen(name) - len(n))}{R}")
 
 
 def own_first(sessions, terms, feed, own_title):
@@ -412,38 +476,44 @@ def grid(sessions, width, room, targets, top, hover, portraits=None):
     and an orange line under that while it works (under_line); this panel's own session first, its cell on HERE_BG. Under the
     grid, the full title of the session the mouse is over (`hover`, its terminal id), else of this panel's own.
     The pictures take up to PORTRAIT_BOX when every row fits so, else two columns of one line.
+    Sessions grouped by group_repos sit under their repository's line (repo_line), each group from a new row.
     `top` is the panel line the grid starts at, for `targets` as in frame()."""
     if portraits is None: portraits = []
     a, w = ACCENT["sess"], width - 3
     per = max(1, w // GRID_CELL)
     cell = w // per
-    rows = [sessions[i:i + per] for i in range(0, len(sessions), per)]
+    groups = [([] if repo is None else [repo_line(repo, len(group), w)], [group[i:i + per] for i in range(0, len(group), per)])
+              for repo, group in repo_runs(sessions)]                 # (its repository's line, its rows of cells)
     box_cols, box_lines = PORTRAIT_BOX
     big = (box_lines > 1 and cell >= box_cols and any(s.get("portrait") for s in sessions)
-           and len(rows) * (box_lines + 2) + 3 <= room)
+           and sum(len(head) + len(rows) * (box_lines + 2) for head, rows in groups) + 3 <= room)
     tall = box_lines + 2 if big else 3                         # lines a row: picture, short title, state
-    shown = rows[:max(0, (room - 3) // tall)]                  # the rule and 2 lines of title go under the rows
-    out = []
-    for cells in shown:
-        lines = [[] for _ in range(tall)]
-        for j, s in enumerate(cells):
-            face = [""] * (tall - 2)
-            if big and s.get("portrait"):
-                cols, height = picture_box(s["portrait"], box_cols, box_lines)
-                portraits.append((top + len(out) + (box_lines - height) // 2, 4 + j * cell + (cell - cols) // 2,
-                                  s["portrait"], cols, height))
-            elif s.get("portrait"):
-                face[0] = "  "
-                portraits.append((top + len(out), 4 + j * cell + (cell - 2) // 2, s["portrait"]))
-            else: face[(tall - 2) // 2] = s.get("critter") or badge(s)
-            parts = [center(f, cell) for f in face] + [
-                     title_look(s) + center(short(s["title"], cell - 1), cell) + R,
-                     under_line(s, cell)]
-            for i, part in enumerate(parts): lines[i].append(lit(part, cell) if s.get("is_here") else part)
-        for parts in lines:
-            targets[top + len(out)] = [(4 + j * cell, 3 + (j + 1) * cell, ("focus", s["id"])) for j, s in enumerate(cells)]
-            out.append(f" {fg(a)}{BAR}{R} " + "".join(parts))
-    left = sum(len(cells) for cells in rows[len(shown):])
+    out, left = [], 0
+    for head, rows in groups:
+        fits = 0 if left else max(0, (room - 3 - len(out) - len(head)) // tall)   # the rule and 2 lines of title go under the rows
+        if not fits:                                           # from the first group that misses, all go to +N
+            left += sum(len(cells) for cells in rows); continue
+        out += [f" {fg(a)}{BAR}{R} {line}" for line in head]
+        for cells in rows[:fits]:
+            lines = [[] for _ in range(tall)]
+            for j, s in enumerate(cells):
+                face = [""] * (tall - 2)
+                if big and s.get("portrait"):
+                    cols, height = picture_box(s["portrait"], box_cols, box_lines)
+                    portraits.append((top + len(out) + (box_lines - height) // 2, 4 + j * cell + (cell - cols) // 2,
+                                      s["portrait"], cols, height))
+                elif s.get("portrait"):
+                    face[0] = "  "
+                    portraits.append((top + len(out), 4 + j * cell + (cell - 2) // 2, s["portrait"]))
+                else: face[(tall - 2) // 2] = s.get("critter") or badge(s)
+                parts = [center(f, cell) for f in face] + [
+                         title_look(s) + center(short(s["title"], cell - 1), cell) + R,
+                         under_line(s, cell)]
+                for i, part in enumerate(parts): lines[i].append(lit(part, cell) if s.get("is_here") else part)
+            for parts in lines:
+                targets[top + len(out)] = [(4 + j * cell, 3 + (j + 1) * cell, ("focus", s["id"])) for j, s in enumerate(cells)]
+                out.append(f" {fg(a)}{BAR}{R} " + "".join(parts))
+        left += sum(len(cells) for cells in rows[fits:])
     if room - len(out) < 1: return out
     tail = f" +{left}" if left else ""
     out.append(f" {fg(a)}{BAR}{R} {fg(RULE)}{'─' * max(0, w - vlen(tail))}{fg(C['stat_label'])}{tail}{R}")
@@ -614,14 +684,22 @@ def frame(feed, width, rows, sessions=None, targets=None, hover=None, portraits=
             out += grid(sessions, width, rows - len(out), targets, len(out), hover, portraits)
             return out[:rows]
         room = rows - len(out)
-        shown = sessions if len(sessions) <= room else sessions[:max(0, room - 1)]
+        items = []                                             # a repository's line, then its sessions' rows
+        for repo, group in repo_runs(sessions):
+            if repo is not None: items.append((repo, len(group)))
+            items += group
+        shown = items if len(items) <= room else items[:max(0, room - 1)]
+        while shown and isinstance(shown[-1], tuple): shown = shown[:-1]   # no repository line with none of its rows
         for s in shown:
+            if isinstance(s, tuple):
+                out.append(row(a, repo_line(*s, w))); continue
             mark = badge(s)
             text = f"{mark} {title_look(s)}{cut(s['title'], w - vlen(mark) - 1)}"
             targets[len(out)] = [(1, width, ("focus", s["id"]))]
             if s.get("portrait"): portraits.append((len(out), 4, s["portrait"]))
             out.append(f" {fg(a)}{BAR}{R}{lit(' ' + text, width - 2)}" if s.get("is_here") else row(a, text))
-        if len(shown) < len(sessions): out.append(more(a, len(sessions) - len(shown)))
+        hidden = len(sessions) - sum(isinstance(s, dict) for s in shown)
+        if hidden: out.append(more(a, hidden))
     return out[:rows]
 
 
@@ -711,7 +789,7 @@ def main():
         if sessions is not None:
             give_critters(sessions)
             mark_waiting(sessions)
-            sessions = own_first(sessions, terms, feed, sl.session_title(feed.get("sessionId") or ""))
+            sessions = group_repos(own_first(sessions, terms, feed, sl.session_title(feed.get("sessionId") or "")))
         targets, portraits = {}, []
         if folded and sessions is not None: lines = strip(feed, max(1, cols), max(1, rows), sessions, targets, portraits)
         else: lines = frame(feed, max(10, cols), max(1, rows), sessions, targets, hovered(hover), portraits)
