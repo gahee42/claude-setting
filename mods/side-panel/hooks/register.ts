@@ -54,7 +54,7 @@ let ownTermId = ''
 // The last session.state this load heard; before any, $.session.info() says.
 let heard: SessionState | undefined
 // A person's session. A `claude -p` run from inside one finds that session's tty and pid as its own,
-// so it would mark the wrong session; only an interactive one writes the waiting file.
+// so it would mark or split the wrong session; only an interactive one writes the waiting file or opens a panel.
 let isInteractive = false
 // The waiting file's writes and removals, one after another, so the last state wins.
 let waitSync: Promise<void> = Promise.resolve()
@@ -96,6 +96,9 @@ export const register: Register = (on, options) => {
       await update($, dismissed, () => true)
       return { text: '세션 패널을 닫았어요. /side 로 다시 열어요.' }
     }
+    // A headless run has no terminal of its own: the tty lookup finds the session that started it and
+    // would split that one, and the run ends without the feed's end written, so the split waits out QUIET.
+    if (!isInteractive) return { text: 'claude -p 실행에는 자기 터미널 창이 없어서 패널을 열지 않아요. 대화형 세션에서 /side 를 쓰세요.' }
     await update($, dismissed, () => false)
 
     const opened = await openPanel($, home, { isPerson: e.origin.kind === 'composer', minColumns: 0, canCopy: true })
