@@ -46,6 +46,8 @@ ART_LINE    = 1           # line index that shows the artifacts this session pub
 ART_MAX     = 2           # newest artifacts shown; older ones collapse into "+N"
 ART_TITLE_MAX = 28        # columns one artifact title may take; narrower terminals cut it further with "…"
 RIGHT_ICONS = True        # Nerd Font icon on the right-hand pills (title, PR, artifacts, sid) even when ICONS is off
+SAVE_FOR_PANEL = True     # keep what Claude Code hands this script in ~/.claude/side/status/<session>.json, where
+                          # side.py reads it to draw the model, branch, context and usage in the side panel
 WIDTH_MARGIN = 4          # columns kept free at the right edge (Claude Code indents the status line and
                           # ellipsizes anything that overflows, so leave it room)
 DIR_MODE    = "repo"      # "repo" = repository name (from origin; worktree-safe) | "path" = working directory
@@ -145,6 +147,42 @@ def usage_windows():
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         except Exception: pass
     return data.get("windows") or {}
+
+def rate_windows(d):
+    """The usage windows by key: Claude Code's live 5h/7d, the per-model ones from usage_windows()'s cache."""
+    rl = dict(d.get("rate_limits") or {})
+    for k, v in usage_windows().items():
+        if k not in ("five_hour", "seven_day") or k not in rl: rl[k] = v
+    return rl
+
+def scoped_windows(rl):
+    """[(name, window)] of the per-model weekly limits in `rl`, e.g. ("Fable", {...}); an unused Opus/Sonnet one is left out."""
+    out = []
+    for k, w in rl.items():
+        if not isinstance(w, dict) or w.get("used_percentage") is None: continue
+        if k.startswith("model:"): name = (w.get("label") or k[6:]).split()[0]
+        elif k in ("seven_day_opus", "seven_day_sonnet"): name = k.split("_")[-1].capitalize()
+        else: continue
+        if k in ("seven_day_opus", "seven_day_sonnet") and float(w["used_percentage"]) == 0: continue
+        out.append((name, w))
+    return out
+
+STATUS_DIR = os.path.expanduser("~/.claude/side/status")
+
+def save_status(d):
+    """Write `d`, this tick's input, where side.py reads it: atomic, so the panel never reads half a file."""
+    sid = d.get("session_id") or ""
+    if not SAVE_FOR_PANEL or not re.fullmatch(r"[\w-]+", sid): return
+    tmp = None
+    try:
+        os.makedirs(STATUS_DIR, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=STATUS_DIR, suffix=".tmp")
+        with os.fdopen(fd, "w") as f: json.dump({"at": time.time(), "d": d}, f)
+        os.replace(tmp, os.path.join(STATUS_DIR, f"{sid}.json"))
+    except Exception:
+        if tmp:
+            try: os.unlink(tmp)
+            except Exception: pass
 
 # ---------- AI session title (written by ~/.claude/hooks/session-title.py) ----------
 def session_title(session_id):
@@ -466,6 +504,8 @@ def main():
             p.stdin.write(raw.encode()); p.stdin.close()
         except Exception: pass
 
+    save_status(d)
+
     m = d.get("model") or {}
     model = m.get("display_name") or m.get("id") or "Claude"
     model_tag = "1m" if "[1m]" in m.get("id", "") or "1m context" in model.lower() else ""
@@ -475,16 +515,11 @@ def main():
     cwd = ws.get("current_dir") or d.get("cwd") or os.getcwd()
     home = os.path.expanduser("~")
     path_full = "~" + cwd[len(home):] if cwd.startswith(home) else cwd
-    ctx, cost, rl = d.get("context_window") or {}, d.get("cost") or {}, dict(d.get("rate_limits") or {})
+    ctx, cost, rl = d.get("context_window") or {}, d.get("cost") or {}, rate_windows(d)
     agent = (d.get("agent") or {}).get("name")
     vim = (d.get("vim") or {}).get("mode")
     g = git_info(cwd)
     lean = SEG_STYLE == "lean"
-
-    # merge cached usage: live 5h/7d from Claude Code win; per-model windows come from the cache
-    cached = usage_windows()
-    for k, v in cached.items():
-        if k not in ("five_hour", "seven_day") or k not in rl: rl[k] = v
 
     used, size = ctx.get("used_percentage"), ctx.get("context_window_size")
     cu = ctx.get("current_usage") or {}
@@ -551,14 +586,7 @@ def main():
         items = {}
         if rl.get("five_hour", {}).get("used_percentage") is not None: items["5h"] = (P, C["l2_fg"], limit_pill(I_5H, "5h", rl["five_hour"], lv, C["l2_label"]))
         if rl.get("seven_day", {}).get("used_percentage") is not None: items["7d"] = (P, C["l2_fg"], limit_pill(I_7D, "7d", rl["seven_day"], lv, C["l2_label"]))
-        scoped = []
-        for k, w in rl.items():
-            if not isinstance(w, dict) or w.get("used_percentage") is None: continue
-            if k.startswith("model:"): name = (w.get("label") or k[6:]).split()[0]
-            elif k in ("seven_day_opus", "seven_day_sonnet"): name = k.split("_")[-1].capitalize()
-            else: continue
-            if k in ("seven_day_opus", "seven_day_sonnet") and float(w["used_percentage"]) == 0: continue
-            scoped.append((P, C["l2_fg"], limit_pill(I_SCOPED, name, w, lv, C["scoped_label"])))
+        scoped = [(P, C["l2_fg"], limit_pill(I_SCOPED, name, w, lv, C["scoped_label"])) for name, w in scoped_windows(rl)]
         if scoped: items["scoped"] = scoped
         if LINE2_HEADER and lv < 2 and (scoped or "5h" in items or "7d" in items): items["header"] = (P, C["l2_fg"], f"{D}{ic(I_USAGE)}{sc(LINE2_HEADER)}")
         ver = d.get("version")
