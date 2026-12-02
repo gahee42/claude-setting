@@ -39,9 +39,9 @@ IDLE_MARK = "\u2733"      # ✳ the mark Claude Code puts before its title while
 # session closes, and from the start again past the last. [] puts back Claude Code's own marks (✳, spinner)
 CRITTERS = "🐻 🐰 🐱 🐶 🐹 🐥 🐼 🐨 🦊 🐸 🐧 🐯 🦁 🐷 🐮 🐵 🐭 🦄 🦦 🦝 🦔 🐙 🐳 🦉 🐢".split()
 CHARACTER_ICONS = True    # Ghostty: draw character pictures in the same two columns; False keeps the animals
-# Main cast first, then supporting and Mermaid Island characters. Sources: assets/chiikawa/README.md.
-CHARACTERS = ("chiikawa hachiware usagi momonga kurimanju rakko shisa kani pochette labor ramen pajamas "
-              "anoko dekatsuyo ode goblin shimajiro siren hitohafutaba mermaid").split()
+# Personal preference order; Hitohafutaba stays one paired icon. Sources: assets/chiikawa/README.md.
+CHARACTERS = ("chiikawa hachiware usagi rakko shisa momonga kani kurimanju pajamas anoko dekatsuyo "
+              "goblin pochette labor ramen hitohafutaba siren mermaid shimajiro ode").split()
 # Trim transparent margins around the shop faces; keep ears and manes. Movie crops focus on heads,
 # retaining both characters in the pairs. Armor and pajama portraits use their complete image.
 CHARACTER_CROPS = dict(chiikawa=(16, 16, 144, 144), hachiware=(17, 17, 141, 141),
