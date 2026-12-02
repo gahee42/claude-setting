@@ -348,5 +348,137 @@ class WaitingTests(unittest.TestCase):
         self.assertFalse(any(side.WAIT_SIGN in line for line in lines))
 
 
+class RepoTests(unittest.TestCase):
+    """The 세션 section groups sessions by the repository of their terminal's folder."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        for context in (patch.object(side, "FEED_DIR", tmp.name),
+                        patch.object(side, "CHARACTER_ICONS", False),
+                        patch.object(side.sl, "session_title", return_value="세션 T0"),
+                        patch.object(side.sl, "session_outputs", return_value=([], [], []))):
+            context.start()
+            self.addCleanup(context.stop)
+        side.repo_root.cache_clear()
+        self.addCleanup(side.repo_root.cache_clear)
+        self.app = self.root / "app"
+        (self.app / ".git" / "worktrees" / "wt").mkdir(parents=True)
+        (self.app / "src" / "deep").mkdir(parents=True)
+        self.wt = self.app / ".claude" / "worktrees" / "wt"
+        self.wt.mkdir(parents=True)
+        (self.wt / ".git").write_text(f"gitdir: {self.app}/.git/worktrees/wt\n")
+        self.tool = self.root / "tool"
+        (self.tool / ".git").mkdir(parents=True)
+        self.plain = self.root / "notes"
+        self.plain.mkdir()
+
+    def placed(self, *pairs):
+        """Sessions T0, T1, … in the given folders ("" = Ghostty named none)."""
+        rows = sessions(*(f"T{i}" for i in range(len(pairs))))
+        for s, folder in zip(rows, pairs): s["dir"] = str(folder)
+        return rows
+
+    def test_root_of_a_repo_its_subfolder_and_its_worktrees(self):
+        self.assertEqual(side.repo_root(str(self.app)), str(self.app))
+        self.assertEqual(side.repo_root(str(self.app / "src" / "deep")), str(self.app))
+        self.assertEqual(side.repo_root(str(self.wt)), str(self.app))
+        (self.wt / ".git").write_text("gitdir: ../../../.git/worktrees/wt\n")   # a relative gitdir
+        side.repo_root.cache_clear()
+        self.assertEqual(side.repo_root(str(self.wt)), str(self.app))
+
+    def test_root_outside_any_repo_is_the_folder_itself(self):
+        self.assertEqual(side.repo_root(str(self.plain)), str(self.plain))
+        self.assertEqual(side.repo_root(""), "")
+        self.assertEqual(side.repo_label(""), "폴더 모름")
+        self.assertEqual(side.repo_label(os.path.expanduser("~")), "~")
+        self.assertEqual(side.repo_label(str(self.app)), "app")
+
+    def test_ghostty_rows_carry_the_folder(self):
+        terms = [("W1", "B1", "T0", "✳ 세션 하나", str(self.app)), ("W1", "B1", "T1", "zsh", "/")]
+        self.assertEqual([(s["id"], s["dir"]) for s in side.session_rows(terms)], [("T0", str(self.app))])
+
+    def test_groups_keep_first_seen_order_and_unknown_folders_go_last(self):
+        rows = self.placed(self.tool, "", self.wt, self.app / "src", self.plain, self.tool)
+        grouped = side.group_repos(rows)
+        self.assertEqual([s["id"] for s in grouped], ["T0", "T5", "T2", "T3", "T4", "T1"])
+        self.assertEqual(grouped[0]["repo"], str(self.tool))
+        self.assertEqual(grouped[-1]["repo"], "")
+        with patch.object(side, "SESS_REPOS", False):
+            rows = self.placed(self.tool, self.app, self.tool)
+            self.assertEqual([s["id"] for s in side.group_repos(rows)], ["T0", "T1", "T2"])
+            self.assertNotIn("repo", rows[0])
+
+    def test_grid_puts_a_line_over_each_repo_and_cells_stay_clickable(self):
+        rows = side.group_repos(self.placed(self.app, self.tool, self.app, self.app, self.app))
+        rows[0]["is_here"] = True
+        for s in rows: s["portrait"] = "chiikawa"
+        targets, portraits = {}, []
+        with patch.object(side, "PORTRAIT_BOX", (2, 1)):           # small pictures: 3 lines a row
+            lines = side.grid(rows, 34, 40, targets, 0, None, portraits)
+        plain = [side.sl.ANSI.sub("", line) for line in lines]
+        self.assertIn("app 4 ─", plain[0])
+        self.assertIn("tool 1 ─", plain[7])                    # app: 1 line + 2 rows of 3 lines
+        self.assertEqual(side.hit(targets, 8, 1), ("focus", "T0"))
+        self.assertEqual(side.hit(targets, 8, 4), ("focus", "T4"))
+        self.assertEqual(side.hit(targets, 8, 8), ("focus", "T1"))
+        self.assertIsNone(side.hit(targets, 8, 0))             # the repo line itself goes nowhere
+        # pictures sit on each cell row's first line, never on a repo line; the last is the title under the grid
+        self.assertEqual([(line, column) for line, column, _ in portraits],
+                         [(1, 8), (1, 18), (1, 28), (4, 8), (8, 8), (12, 4)])
+        self.assertTrue(all(side.vlen(line) <= 34 for line in lines))
+
+    def test_big_pictures_sit_under_the_repo_lines(self):
+        rows = side.group_repos(self.placed(self.app, self.tool, self.app, self.app, self.app))
+        for s in rows: s["portrait"] = "chiikawa"
+        targets, portraits = {}, []
+        with patch.object(side, "cell_pixels", return_value=(8, 22)):
+            lines = side.grid(rows, 34, 40, targets, 0, None, portraits)
+        plain = [side.sl.ANSI.sub("", line) for line in lines]
+        self.assertIn("app 4 ─", plain[0])
+        self.assertIn("tool 1 ─", plain[11])                   # app: 1 line + 2 rows of 5 lines
+        self.assertEqual([(line, column) for line, column, *_ in portraits],
+                         [(1, 5), (1, 15), (1, 25), (6, 5), (12, 5)])
+        self.assertEqual(side.hit(targets, 5, 12), ("focus", "T1"))
+        self.assertIsNone(side.hit(targets, 5, 11))
+        self.assertTrue(all(side.vlen(line) <= 34 for line in lines))
+
+    def test_repo_lines_count_when_deciding_on_big_pictures(self):
+        rows = side.group_repos(self.placed(self.app, self.tool, self.app, self.app, self.app))
+        for s in rows: s["portrait"] = "chiikawa"
+        # 3 rows of 5 and the 3 under them are 18 lines; the 2 repo lines make it 20
+        for room, is_big in ((19, False), (20, True)):
+            portraits = []
+            with patch.object(side, "cell_pixels", return_value=(8, 22)):
+                side.grid(rows, 34, room, {}, 0, None, portraits)
+            self.assertEqual(any(len(p) == 5 for p in portraits), is_big, room)
+
+    def test_grid_sends_groups_that_miss_to_the_count(self):
+        rows = side.group_repos(self.placed(self.app, self.tool, self.plain, self.app))
+        lines = side.grid(rows, 34, 9, {}, 0, None)            # room for app's line and row only
+        plain = [side.sl.ANSI.sub("", line) for line in lines]
+        self.assertIn("app 2", plain[0])
+        self.assertFalse(any("tool" in line or "notes" in line for line in plain))
+        self.assertTrue(plain[4].rstrip().endswith("+2"))
+
+    def test_one_row_list_puts_a_line_over_each_repo(self):
+        rows = side.group_repos(self.placed(self.app, self.tool, self.app, self.tool))
+        feed = dict(sessionId="demo", at=side.time.time() * 1000)
+        targets = {}
+        with patch.object(side, "SESS_GRID", False):
+            lines = side.frame(feed, 34, 40, rows, targets)
+            plain = [side.sl.ANSI.sub("", line) for line in lines]
+            at = next(i for i, line in enumerate(plain) if "app 2" in line)
+            self.assertIn("tool 2", plain[at + 3])
+            self.assertEqual([targets[at + k][0][2][1] for k in (1, 2, 4, 5)], ["T0", "T2", "T1", "T3"])
+            self.assertTrue(all(side.vlen(line) <= 34 for line in lines))
+            # 5 lines: tool's line would be the last before +N, with none of its rows, so it goes too
+            short = side.frame(feed, 34, at + 5, rows, {})
+        plain = [side.sl.ANSI.sub("", line) for line in short]
+        self.assertFalse(any("tool" in line for line in plain))
+        self.assertIn("+2", plain[-1])
+
+
 if __name__ == "__main__":
     unittest.main()
