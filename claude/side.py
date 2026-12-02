@@ -11,10 +11,12 @@ The panel exits (and Ghostty closes the split) when the feed says the session en
 closed it, when that Claude Code process is gone (killed, crashed: no end was written), or when the
 feed has stood still for QUIET seconds (the mod was turned off). Ctrl+C closes it too.
 A saved change to this file or statusline.py restarts the panel in place, so open panels draw the new code.
-In Ghostty the last section lists every Claude Code session open in any Ghostty window, read from the
-terminals' titles, each behind its own animal (CRITTERS) with 💦 while it works or 💤 while it waits;
-a click on one brings its window to the front, on whichever display it is. This panel's own session comes
-first, on HERE_BG: the terminal the panel split from, which the feed names, else the one session in the
+In Ghostty the last section shows every Claude Code session open in any Ghostty window, read from the
+terminals' titles, as a grid (SESS_GRID): a cell per session of its own animal (CRITTERS), a short title under
+it, and an orange line under that while it works. Under the grid, the full title of the session the mouse
+is over (mode 1003 reports the moves), else of this panel's own. A click on a cell or that title brings the
+session's window to the front, on whichever display it is. This panel's own session comes first, on
+HERE_BG: the terminal the panel split from, which the feed names, else the one session in the
 panel's own Ghostty tab, else the one whose title is this session's title.
 The 접기 button at the right of the session id folds the panel as narrow as Ghostty lets a split go (a tenth
 of it and its neighbour): a strip of the sessions' animals and short titles, each still a click to its
@@ -39,6 +41,9 @@ CRITTERS = "🐻 🐰 🐱 🐶 🐹 🐥 🐼 🐨 🦊 🐸 🐧 🐯 🦁 �
 BUSY_SIGN, IDLE_SIGN = "💦", "💤"   # beside a critter: its session works / waits for you
 CRITTER_HOLD = 30         # seconds a session may be missing from Ghostty's list and still keep its critter
 HERE_BG = 23              # behind this panel's own session, first in the 세션 list (xterm-256)
+SESS_GRID = True          # the 세션 section as a grid of animals with short titles; False: a row per session
+GRID_CELL = 10            # columns a session's cell takes in the grid; as many cells as fit make a row
+HOVER_HOLD = 10           # seconds the title under the grid stays on the session the mouse last went over
 # each section's colors (xterm-256): ACCENT for the bar beside its rows, counts, links; PILL behind its header
 ACCENT = dict(art=74, pr=141, skill=179, agent=176, shell=108, sess=152)
 PILL = dict(art=24, pr=61, skill=94, agent=96, shell=65, sess=30)
@@ -110,12 +115,13 @@ def set_echo(is_on):
     except Exception: pass
 
 
-MOUSE = re.compile(rb"\033\[<(\d+);(\d+);(\d+)([Mm])")      # a click as the terminal reports it (SGR, mode 1006)
+MOUSE = re.compile(rb"\033\[<(\d+);(\d+);(\d+)([Mm])")      # the mouse as the terminal reports it (SGR, mode 1006)
 
 
-def clicks(timeout, buf):
-    """Wait up to `timeout` seconds for input and return [(column, row)] (1 = left, top) where the left
-    button was let go. Keys and wheel turns are read and dropped. `buf` keeps a report cut in two between reads."""
+def mouse(timeout, buf):
+    """Wait up to `timeout` seconds for input and return [(kind, column, row)] (1 = left, top): "up" where the
+    left button was let go, "move" where the mouse went with no button down. Keys, wheel turns and drags are
+    read and dropped. `buf` keeps a report cut in two between reads."""
     fd = sys.stdin.fileno()
     try:
         if not os.isatty(fd): time.sleep(timeout); return []
@@ -126,8 +132,9 @@ def clicks(timeout, buf):
     found, end = [], 0
     for m in MOUSE.finditer(data):
         button, end = int(m.group(1)), m.end()
-        if m.group(4) == b"m" and button & 0xE3 == 0:          # left button let go, not a wheel or a drag
-            found.append((int(m.group(2)), int(m.group(3))))
+        x, y = int(m.group(2)), int(m.group(3))
+        if m.group(4) == b"m" and button & 0xE3 == 0: found.append(("up", x, y))   # left button let go, not a wheel or a drag
+        elif button & 0xE3 == 35: found.append(("move", x, y))                     # moved (32) with no button (3)
     rest = data[end:]
     at = rest.rfind(b"\033")
     if at >= 0 and len(rest) - at < 32: buf.append(rest[at:])
@@ -256,6 +263,65 @@ def lit(text, width):
     return on + text.replace(R, R + on) + " " * max(0, width - vlen(text)) + R
 
 
+def hit(targets, x, line):
+    """What the mouse at column `x` of `line` (0 = top) answers to: an action from `targets`, or None."""
+    for lo, hi, action in targets.get(line, ()):
+        if lo <= x <= hi: return action
+    return None
+
+
+def hovered(hover):
+    """The terminal id of the session the mouse went over in the grid, until HOVER_HOLD seconds without a move."""
+    return hover["id"] if time.time() - hover["at"] < HOVER_HOLD else None
+
+
+def center(text, width):
+    pad = max(0, width - vlen(text))
+    return " " * (pad // 2) + text + " " * (pad - pad // 2)
+
+
+def short(text, width):
+    """`text` cut to `width` columns with "…", no space left before the "…"."""
+    if vlen(text) <= width: return text
+    while text and vlen(text.rstrip() + "…") > width: text = text[:-1]
+    return text.rstrip() + "…"
+
+
+def grid(sessions, width, room, targets, top, hover):
+    """The 세션 section as a grid, in at most `room` lines: a cell per session of its animal, a short title under it,
+    and an orange line under that while it works; this panel's own session first, its cell on HERE_BG. Under the
+    grid, the full title of the session the mouse is over (`hover`, its terminal id), else of this panel's own.
+    `top` is the panel line the grid starts at, for `targets` as in frame()."""
+    a, w = ACCENT["sess"], width - 3
+    per = max(1, w // GRID_CELL)
+    cell = w // per
+    rows = [sessions[i:i + per] for i in range(0, len(sessions), per)]
+    shown = rows[:max(0, (room - 3) // 3)]                     # 3 lines a row; the rule and 2 lines of title under them
+    out = []
+    for cells in shown:
+        lines = [[], [], []]
+        for s in cells:
+            parts = [center(s.get("critter") or badge(s), cell),
+                     title_look(s) + center(short(s["title"], cell - 1), cell) + R,
+                     fg(C["warn"]) + center("━━" if s["mark"] != IDLE_MARK else "", cell) + R]
+            for i, part in enumerate(parts): lines[i].append(lit(part, cell) if s.get("is_here") else part)
+        for parts in lines:
+            targets[top + len(out)] = [(4 + j * cell, 3 + (j + 1) * cell, ("focus", s["id"])) for j, s in enumerate(cells)]
+            out.append(f" {fg(a)}{BAR}{R} " + "".join(parts))
+    left = sum(len(cells) for cells in rows[len(shown):])
+    if room - len(out) < 1: return out
+    tail = f" +{left}" if left else ""
+    out.append(f" {fg(a)}{BAR}{R} {fg(RULE)}{'─' * max(0, w - vlen(tail))}{fg(C['stat_label'])}{tail}{R}")
+    s = next((x for x in sessions if hover and x["id"] == hover), None) or next((x for x in sessions if x.get("is_here")), None)
+    if not s: return out
+    mark = badge(s)
+    for i, text in enumerate(wrap(s["title"], max(1, w - vlen(mark) - 1), 2)[:max(0, room - len(out))]):
+        text = f"{mark if i == 0 else ' ' * vlen(mark)} \033[1m{fg(C['title_fg'])}{text}{R}"
+        targets[top + len(out)] = [(4, width, ("focus", s["id"]))]
+        out.append(f" {fg(a)}{BAR}{R} " + (lit(text, w) if s.get("is_here") else text))
+    return out
+
+
 def focus_terminal(term_id):
     """Bring the Ghostty window holding `term_id` to the front, on whichever display it is, that split focused."""
     if not re.fullmatch(r"[\w-]+", term_id or ""): return
@@ -324,9 +390,10 @@ def more(accent, n):
     return row(accent, f"{fg(C['stat_label'])}+{n}")
 
 
-def frame(feed, width, rows, sessions=None, targets=None):
+def frame(feed, width, rows, sessions=None, targets=None, hover=None):
     """The panel's lines. `sessions` (Ghostty's, from session_rows) adds the last section and the fold
-    button. `targets` gets what a click does per line index: (first column it answers at, action)."""
+    button; `hover`, the terminal id of the session the mouse is over, picks the title under the grid.
+    `targets` gets what the mouse answers to per line index: [(first column, last column, action)]."""
     if targets is None: targets = {}
     sid = feed.get("sessionId") or ""
     out = []
@@ -339,7 +406,7 @@ def frame(feed, width, rows, sessions=None, targets=None):
     pill = render([(C["model_bg"], C["model_fg"], (f"{ICON['sid']} " if sl.RIGHT_ICONS else "sid ") + sid[:8])])
     if sessions is not None:                                   # clicks reach us: the 접기 button at the right
         button = render([(BUTTON_BG, BUTTON_FG, "‹ 접기")])   # plain ‹, not a font icon: shows in any font
-        targets[len(out)] = (width - vlen(button) + 1, ("fold",))
+        targets[len(out)] = [(width - vlen(button) + 1, width, ("fold",))]
         pill += " " * max(1, width - vlen(pill) - vlen(button)) + button
     out.append(pill)
     out.append(f"{fg(RULE)}{'─' * width}{R}")
@@ -400,13 +467,19 @@ def frame(feed, width, rows, sessions=None, targets=None):
     if sessions is not None:
         out.append("")
         a = ACCENT["sess"]
-        out.append(header("sess", "세션", len(sessions), bool(sessions)))
+        head = header("sess", "세션", len(sessions), bool(sessions))
+        busy = sum(s["mark"] != IDLE_MARK for s in sessions)
+        counts = f"  {fg(C['stat_label'])}{BUSY_SIGN} {busy} · {IDLE_SIGN} {len(sessions) - busy}{R}"
+        out.append(head + counts if SESS_GRID and sessions and vlen(head + counts) <= width else head)
+        if SESS_GRID:
+            out += grid(sessions, width, rows - len(out), targets, len(out), hover)
+            return out[:rows]
         room = rows - len(out)
         shown = sessions if len(sessions) <= room else sessions[:max(0, room - 1)]
         for s in shown:
             mark = badge(s)
             text = f"{mark} {title_look(s)}{cut(s['title'], w - vlen(mark) - 1)}"
-            targets[len(out)] = (1, ("focus", s["id"]))
+            targets[len(out)] = [(1, width, ("focus", s["id"]))]
             out.append(f" {fg(a)}{BAR}{R}{lit(' ' + text, width - 2)}" if s.get("is_here") else row(a, text))
         if len(shown) < len(sessions): out.append(more(a, len(sessions) - len(shown)))
     return out[:rows]
@@ -421,7 +494,7 @@ def strip(feed, width, rows, sessions, targets):
         mark = badge(s, width - 1)                             # the first column is the bar
         room = width - 2 - vlen(mark)
         name = f" {title_look(s)}{cut(s['title'], room)}" if room >= 2 else ""
-        targets[len(out)] = (1, ("focus", s["id"]))
+        targets[len(out)] = [(1, width, ("focus", s["id"]))]
         if s.get("is_here"): out.append(f"{fg(ACCENT['sess'])}{BAR}{R}{lit(mark + name, width - 1)}")
         else: out.append(f" {R}{mark}{name}{R}")
     if len(shown) < len(sessions): out.append(f"{fg(C['stat_label'])}+{min(99, len(sessions) - len(shown))}{R}")
@@ -449,8 +522,8 @@ def main():
     key = sys.argv[1]
     in_ghostty = os.environ.get("TERM_PROGRAM") == "ghostty"
     # title, alternate screen, no cursor, the wheel no longer turned into arrow keys there (mode 1007),
-    # and in Ghostty clicks reported to us (1000, as SGR 1006) for the session list
-    sys.stdout.write("\033]2;side\007\033[?1049h\033[?25l\033[?1007l" + ("\033[?1000h\033[?1006h" if in_ghostty else ""))
+    # and in Ghostty clicks and moves reported to us (1000, 1003, as SGR 1006) for the session grid
+    sys.stdout.write("\033]2;side\007\033[?1049h\033[?25l\033[?1007l" + ("\033[?1000h\033[?1003h\033[?1006h" if in_ghostty else ""))
     sys.stdout.flush()
     set_echo(False)
 
@@ -461,7 +534,7 @@ def main():
             try: os.unlink(os.path.join(FEED_DIR, f"{key}.{ext}"))
             except Exception: pass
         set_echo(True)
-        sys.stdout.write("\033[?1006l\033[?1000l\033[?1007h\033[?25h\033[?1049l"); sys.stdout.flush()
+        sys.stdout.write("\033[?1006l\033[?1003l\033[?1000l\033[?1007h\033[?25h\033[?1049l"); sys.stdout.flush()
         close_split(term["id"])
         sys.exit(0)
     signal.signal(signal.SIGINT, leave); signal.signal(signal.SIGTERM, leave); signal.signal(signal.SIGHUP, leave)
@@ -473,7 +546,8 @@ def main():
     stamp = code_stamp()
     fed, fed_at, woke = None, time.time(), time.time()
     alive = os.path.join(FEED_DIR, f"{key}.alive")
-    targets, pending = {}, []                                  # line index -> terminal a click there focuses; a cut report
+    targets, pending = {}, []                                  # what the mouse answers to per line; a cut report
+    hover = {"id": None, "at": 0.0}                            # the session the mouse last went over in the grid, and when
     while True:
         try: open(alive, "a").close(); os.utime(alive)       # heartbeat: the mod stops feeding once this goes quiet
         except Exception: pass
@@ -495,7 +569,7 @@ def main():
             sessions = own_first(sessions, terms, feed, sl.session_title(feed.get("sessionId") or ""))
         targets = {}
         if folded and sessions is not None: lines = strip(feed, max(1, cols), max(1, rows), sessions, targets)
-        else: lines = frame(feed, max(10, cols), max(1, rows), sessions, targets)
+        else: lines = frame(feed, max(10, cols), max(1, rows), sessions, targets, hovered(hover))
         text = "\033[H" + "\n".join(line + "\033[K" for line in lines) + "\033[J"
         if text != last or redraw["force"]:
             sys.stdout.write(text); sys.stdout.flush()
@@ -509,11 +583,17 @@ def main():
                 sys.stdout.flush()
                 os.execv(sys.executable, [sys.executable, os.path.realpath(__file__), key]
                          + (["--fitted"] if fitted else []) + (["--folded"] if folded else []))
-        until = time.time() + TICK                             # till the next redraw, answer clicks as they come
+        until = time.time() + TICK                             # till the next redraw, answer the mouse as it comes
         while (wait := until - time.time()) > 0:
-            for x, y in clicks(wait, pending):
-                at, action = targets.get(y - 1) or (1, ("unfold",) if folded else None)
-                if x < at or not action: continue
+            for kind, x, y in mouse(wait, pending):
+                action = hit(targets, x, y - 1)
+                if kind == "move":
+                    over = action[1] if action and action[0] == "focus" and not folded else None
+                    if over != hovered(hover): until = 0          # draw the title under the grid now
+                    hover.update(id=over, at=time.time())
+                    continue
+                action = action or (("unfold",) if folded else None)
+                if not action: continue
                 if action[0] == "focus": focus_terminal(action[1])
                 elif action[0] in ("fold", "unfold"):           # a click on the strip, but on a mark, unfolds it
                     folded = action[0] == "fold"
