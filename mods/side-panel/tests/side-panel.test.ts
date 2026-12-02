@@ -123,6 +123,8 @@ test('in Ghostty the panel opens by itself as the session starts, left of its ow
   expect(copied).toEqual([])
   // the pid lets side.py close the panel when Claude Code is gone without a session.end
   expect(lastFeed(files)).toMatchObject({ sessionId: ID, transcript: '/t.jsonl', termId: 'NEW', pid: 4242, agents: [], tasks: [] })
+  // the terminal it split, so side.py can put this session first in its list of sessions
+  expect(lastFeed(files)).toMatchObject({ sessionTermId: 'T1' })
 })
 
 test('it does not open by itself in a narrow terminal, and writes no feed', async ($, on) => {
@@ -172,13 +174,15 @@ test('when the tty lookup fails, a typed /side splits the focused terminal only 
   await $.command.run(RUN_SIDE)
   expect(splits[0]).toContain('set t to terminal id "F1"')
   expect(lastFeed(files)).not.toHaveProperty('pid')
+  expect(lastFeed(files)).toMatchObject({ sessionTermId: 'F1' })
 })
 
 test('when the focused terminal is another one, /side copies the command instead', async ($, on) => {
-  const { splits, copied } = world(on, { tty: '', focused: 'F9, /somewhere/else' })
+  const { splits, copied, files } = world(on, { tty: '', focused: 'F9, /somewhere/else' })
   await $.session.start(START)
   const { text } = await $.command.run(RUN_SIDE)
   expect(splits).toEqual([])
+  expect(lastFeed(files)).not.toHaveProperty('sessionTermId')
   expect(copied[0]).toMatch(/^python3 "\/Users\/me\/\.claude\/side\.py" [\w-]+$/)
   expect(text).toContain('복사했어요')
 })

@@ -13,7 +13,9 @@ feed has stood still for QUIET seconds (the mod was turned off). Ctrl+C closes i
 A saved change to this file or statusline.py restarts the panel in place, so open panels draw the new code.
 In Ghostty the last section lists every Claude Code session open in any Ghostty window, read from the
 terminals' titles, each behind its own animal (CRITTERS) with 💦 while it works or 💤 while it waits;
-a click on one brings its window to the front, on whichever display it is.
+a click on one brings its window to the front, on whichever display it is. This panel's own session comes
+first, on HERE_BG: the terminal the panel split from, which the feed names, else the one session in the
+panel's own Ghostty tab, else the one whose title is this session's title.
 The 접기 button at the right of the session id folds the panel as narrow as Ghostty lets a split go (a tenth
 of it and its neighbour): a strip of the sessions' animals and short titles, each still a click to its
 window; a click anywhere else on the strip unfolds it.
@@ -36,6 +38,7 @@ IDLE_MARK = "\u2733"      # ✳ the mark Claude Code puts before its title while
 CRITTERS = "🐻 🐰 🐱 🐶 🐹 🐥 🐼 🐨 🦊 🐸 🐧 🐯 🦁 🐷 🐮 🐵 🐭 🦄 🦦 🦝 🦔 🐙 🐳 🦉 🐢".split()
 BUSY_SIGN, IDLE_SIGN = "💦", "💤"   # beside a critter: its session works / waits for you
 CRITTER_HOLD = 30         # seconds a session may be missing from Ghostty's list and still keep its critter
+HERE_BG = 23              # behind this panel's own session, first in the 세션 list (xterm-256)
 # each section's colors (xterm-256): ACCENT for the bar beside its rows, counts, links; PILL behind its header
 ACCENT = dict(art=74, pr=141, skill=179, agent=176, shell=108, sess=152)
 PILL = dict(art=24, pr=61, skill=94, agent=96, shell=65, sess=30)
@@ -131,15 +134,18 @@ def clicks(timeout, buf):
     return found
 
 
-# Every Ghostty terminal: window id, terminal id, title. Unit separators, so a title can hold anything else.
+# Every Ghostty terminal: window id, tab id, terminal id, title. Unit separators, so a title can hold anything else.
 LIST_SCRIPT = "\n".join([
     "set sep to character id 31",
     'set out to ""',
     'tell application "Ghostty"',
     "  repeat with w in every window",
     "    set wid to id of w",
-    "    repeat with t in every terminal of w",
-    "      set out to out & wid & sep & (id of t) & sep & (name of t) & linefeed",
+    "    repeat with b in every tab of w",
+    "      set bid to id of b",
+    "      repeat with t in every terminal of b",
+    "        set out to out & wid & sep & bid & sep & (id of t) & sep & (name of t) & linefeed",
+    "      end repeat",
     "    end repeat",
     "  end repeat",
     "end tell",
@@ -148,10 +154,10 @@ LIST_SCRIPT = "\n".join([
 
 
 def ghostty_terms():
-    """[(window id, terminal id, title)] of every Ghostty terminal; [] outside Ghostty. Asked at most every
+    """[(window id, tab id, terminal id, title)] of every Ghostty terminal; [] outside Ghostty. Asked at most every
     SESSIONS_EVERY seconds: the open panels share one answer in FEED_DIR."""
     if os.environ.get("TERM_PROGRAM") != "ghostty": return []   # asking Ghostty would launch it
-    path = os.path.join(FEED_DIR, "ghostty-terms.txt")
+    path = os.path.join(FEED_DIR, "ghostty-tabs.txt")            # not ghostty-terms.txt: that one has no tab
     text = None
     try:
         if time.time() - os.stat(path).st_mtime < SESSIONS_EVERY:
@@ -167,17 +173,34 @@ def ghostty_terms():
             with open(tmp, "w", encoding="utf-8") as f: f.write(text)
             os.replace(tmp, path)
         except Exception: pass
-    return [tuple(p) for p in (line.split("\x1f") for line in text.splitlines()) if len(p) == 3]
+    return [tuple(p) for p in (line.split("\x1f") for line in text.splitlines()) if len(p) == 4]
 
 
 def session_rows(terms):
     """The Claude Code sessions among Ghostty's terminals: a title that opens with a mark (✳ waiting for
     you, a spinner while it works) and a space. Grouped by window, each window's in Ghostty's order."""
     out = []
-    for window, term_id, title in terms:
+    for window, tab, term_id, title in terms:
         if len(title) < 3 or title[1] != " " or title[0].isalnum() or title[0] in "~/.": continue
-        out.append(dict(window=window, id=term_id, mark=title[0], title=title[2:].strip()))
+        out.append(dict(window=window, tab=tab, id=term_id, mark=title[0], title=title[2:].strip()))
     return sorted(out, key=lambda s: s["window"])             # stable: a window's own order is kept
+
+
+def own_first(sessions, terms, feed, own_title):
+    """Find this panel's own session, mark it "is_here" and move it to the front. It is the terminal the panel
+    split from (the feed names it); else the one session in the panel's own tab; else the one whose title is
+    this session's title. Claude Code's terminal title and the session's title often differ, so the last is
+    a fallback only. None found: the list stays as it was."""
+    want = feed.get("sessionTermId")
+    found = [s for s in sessions if want and s["id"] == want]
+    if not found:
+        tab = next((t[1] for t in terms if feed.get("termId") and t[2] == feed["termId"]), None)
+        found = [s for s in sessions if tab and s["tab"] == tab]
+    if len(found) != 1:
+        found = [s for s in sessions if own_title and s["title"] == own_title]
+    if len(found) != 1: return sessions
+    found[0]["is_here"] = True
+    return found + [s for s in sessions if s is not found[0]]
 
 
 def give_critters(sessions):
@@ -220,11 +243,17 @@ def badge(s, room=99):
     return fg(C["dim"] if is_idle else C["warn"]) + s["mark"] + R
 
 
-def title_look(s, is_here):
+def title_look(s):
     """A session title's style: bold for this panel's own session. Beside a critter, a waiting session's title
     is dimmer, since 💤 and 💦 do not tell apart by color the way the orange spinner did."""
-    if is_here: return f"\033[1m{fg(C['title_fg'])}"
+    if s.get("is_here"): return f"\033[1m{fg(C['title_fg'])}"
     return fg(C["stat_label"] if s.get("critter") and s["mark"] == IDLE_MARK else C["stat_fg"])
+
+
+def lit(text, width):
+    """`text` on HERE_BG, filled out to `width` columns. A reset inside it puts the background back."""
+    on = f"\033[48;5;{HERE_BG}m"
+    return on + text.replace(R, R + on) + " " * max(0, width - vlen(text)) + R
 
 
 def focus_terminal(term_id):
@@ -375,27 +404,26 @@ def frame(feed, width, rows, sessions=None, targets=None):
         room = rows - len(out)
         shown = sessions if len(sessions) <= room else sessions[:max(0, room - 1)]
         for s in shown:
-            is_here = bool(own) and s["title"] == own          # this panel's own session
             mark = badge(s)
+            text = f"{mark} {title_look(s)}{cut(s['title'], w - vlen(mark) - 1)}"
             targets[len(out)] = (1, ("focus", s["id"]))
-            out.append(row(a, f"{mark} {title_look(s, is_here)}{cut(s['title'], w - vlen(mark) - 1)}"))
+            out.append(f" {fg(a)}{BAR}{R}{lit(' ' + text, width - 2)}" if s.get("is_here") else row(a, text))
         if len(shown) < len(sessions): out.append(more(a, len(sessions) - len(shown)))
     return out[:rows]
 
 
 def strip(feed, width, rows, sessions, targets):
     """The folded panel: the 펼치기 button, then each session's mark and as much of its title as fits,
-    this panel's session behind a bar. A row is a click to that session; `targets` as in frame()."""
-    own = sl.session_title(feed.get("sessionId") or "")
+    this panel's session first, behind a bar, on HERE_BG. A row is a click to that session; `targets` as in frame()."""
     out = [render([(BUTTON_BG, BUTTON_FG, "› 펼치기" if width >= 10 else "›")]), f"{fg(RULE)}{'─' * width}{R}"]
     shown = sessions if len(sessions) <= rows - 2 else sessions[:max(0, rows - 3)]
     for s in shown:
-        is_here = bool(own) and s["title"] == own
         mark = badge(s, width - 1)                             # the first column is the bar
         room = width - 2 - vlen(mark)
-        name = f" {title_look(s, is_here)}{cut(s['title'], room)}" if room >= 2 else ""
+        name = f" {title_look(s)}{cut(s['title'], room)}" if room >= 2 else ""
         targets[len(out)] = (1, ("focus", s["id"]))
-        out.append(f"{fg(ACCENT['sess']) + BAR if is_here else ' '}{R}{mark}{name}{R}")
+        if s.get("is_here"): out.append(f"{fg(ACCENT['sess'])}{BAR}{R}{lit(mark + name, width - 1)}")
+        else: out.append(f" {R}{mark}{name}{R}")
     if len(shown) < len(sessions): out.append(f"{fg(C['stat_label'])}+{min(99, len(sessions) - len(shown))}{R}")
     return out[:rows]
 
@@ -460,8 +488,11 @@ def main():
         if not fitted and feed.get("termId"):
             fit_width(feed["termId"], FOLDED if folded else WIDTH); fitted = True
         cols, rows, _ = term_size()
-        sessions = session_rows(ghostty_terms()) if in_ghostty else None
-        if sessions is not None: give_critters(sessions)
+        terms = ghostty_terms() if in_ghostty else []
+        sessions = session_rows(terms) if in_ghostty else None
+        if sessions is not None:
+            give_critters(sessions)
+            sessions = own_first(sessions, terms, feed, sl.session_title(feed.get("sessionId") or ""))
         targets = {}
         if folded and sessions is not None: lines = strip(feed, max(1, cols), max(1, rows), sessions, targets)
         else: lines = frame(feed, max(10, cols), max(1, rows), sessions, targets)
