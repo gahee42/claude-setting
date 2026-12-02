@@ -12,8 +12,9 @@ closed it, when that Claude Code process is gone (killed, crashed: no end was wr
 feed has stood still for QUIET seconds (the mod was turned off). Ctrl+C closes it too.
 A saved change to this file or statusline.py restarts the panel in place, so open panels draw the new code.
 In Ghostty the last section shows every Claude Code session open in any Ghostty window, read from the
-terminals' titles, as a grid (SESS_GRID): a cell per session of its own animal (CRITTERS), a short title under
-it, and an orange line under that while it works. Under the grid, the full title of the session the mouse
+terminals' titles, as a grid (SESS_GRID): a cell per session of its own animal (CRITTERS), drawn as an 8x3
+pixel picture (PIXELS) where the panel has the lines, a short title under it, and an orange line under that
+while it works. Under the grid, the full title of the session the mouse
 is over (mode 1003 reports the moves), else of this panel's own. A click on a cell or that title brings the
 session's window to the front, on whichever display it is. This panel's own session comes first, on
 HERE_BG: the terminal the panel split from, which the feed names, else the one session in the
@@ -44,6 +45,37 @@ HERE_BG = 23              # behind this panel's own session, first in the 세션
 SESS_GRID = True          # the 세션 section as a grid of animals with short titles; False: a row per session
 GRID_CELL = 10            # columns a session's cell takes in the grid; as many cells as fit make a row
 HOVER_HOLD = 10           # seconds the title under the grid stays on the session the mouse last went over
+SESS_PIXELS = True        # the grid draws each animal as its PIXELS picture when every row fits; False: the emoji
+INK = "1c1c1c"            # eyes and noses in the pictures
+# each critter's picture: 6 rows of 8 pixels, "." see-through, each letter a color (RGB hex). Drawn with half
+# blocks, a cell's top and bottom pixel, so a picture takes 8 columns and 3 lines. A critter without one: its emoji.
+PIXELS = {
+    "🐻": ("BB....BB BBBBBBBB BkBBBBkB BBmmmmBB BBmkkmBB .BBBBBB.", dict(B="9a6532", m="d9b48a", k=INK)),
+    "🐰": (".Wp..pW. .Wp..pW. WWWWWWWW WkWWWWkW WWWppWWW .WWWWWW.", dict(W="f2f2f2", p="f4a6b8", k=INK)),
+    "🐱": ("Y......Y YY....YY YsYsYsYY YkYYYYkY YYYppYYY .YYYYYY.", dict(Y="f5b041", s="d68910", p="f1948a", k=INK)),
+    "🐶": ("DD....DD DTTTTTTD DTkTTkTD DTTwwTTD .TwkkwT. ..TTTT..", dict(T="d4a26a", D="7b4a1e", w="f3e5d0", k=INK)),
+    "🐹": (".p....p. HHHHHHHH HkHHHHkH wwHppHww wwwwwwww .wwwwww.", dict(H="e8a85c", w="fbeee0", p="f4a6b8", k=INK)),
+    "🐥": ("...YY... ..YYYY.. .YkYYkY. .YYooYY. YYYYYYYY .YYYYYY.", dict(Y="ffd93b", o="f39c12", k=INK)),
+    "🐼": ("KK....KK KWWWWWWK WKKWWKKW WWWWWWWW WWWKKWWW .WWWWWW.", dict(W="f5f5f5", K="3a3a3a")),
+    "🐨": ("GGG..GGG GlGGGGlG GGkGGkGG GGGkkGGG GGGkkGGG .GGGGGG.", dict(G="9e9e9e", l="dcdcdc", k=INK)),
+    "🦊": ("O......O OO....OO OOOOOOOO wkOOOOkw .wwOOww. ...kk...", dict(O="e67e22", w="fbeee0", k=INK)),
+    "🐸": (".FF..FF. FWkFFWkF FFFFFFFF FFFFFFFF FrrrrrrF .FFFFFF.", dict(F="5dbb63", W="f5f5f5", r="a83232", k=INK)),
+    "🐧": ("..KKKK.. .KWWWWK. KWkWWkWK KWWooWWK KKWWWWKK .KKKKKK.", dict(K="455a64", W="f5f5f5", o="f39c12", k=INK)),
+    "🐯": ("TT....TT TTkTTkTT TkTTTTkT TTwwwwTT kTwkkwTk .TTwwTT.", dict(T="f39c12", w="fbeee0", k=INK)),
+    "🦁": (".MMMMMM. MMYYYYMM MYkYYkYM MYYkkYYM MMYYYYMM .MMMMMM.", dict(M="b9770e", Y="f7c873", k=INK)),
+    "🐷": ("PP....PP PPPPPPPP PkPPPPkP PPssssPP PPskksPP .PPPPPP.", dict(P="f5a9b8", s="e07a93", k=INK)),
+    "🐮": ("y......y WWWWWKKW WkWWWKkW WWWWWWWW .pppppp. .pkppkp.", dict(W="f5f5f5", K="3a3a3a", p="f4a6b8", y="e0c068", k=INK)),
+    "🐵": ("..BBBB.. .BffffB. fBkffkBf fBffffBf .BfkkfB. ..BBBB..", dict(B="8b5a2b", f="e8c39e", k=INK)),
+    "🐭": ("GG....GG GpG..GpG .GGGGGG. .GkGGkG. ..GppG.. ...GG...", dict(G="b0b0b0", p="f4a6b8", k=INK)),
+    "🦄": ("...yy... ...yy... mWWWWWWm mWkWWkWm .WWppWW. ..WWWW..", dict(W="f5f5f5", y="f7dc6f", m="bb8fce", p="f4a6b8", k=INK)),
+    "🦦": (".O....O. OOOOOOOO OkOOOOkO OllkkllO .llllll. ..OOOO..", dict(O="8d6e63", l="d7ccc8", k=INK)),
+    "🦝": ("GG....GG GGGGGGGG KKKGGKKK KwKwwKwK .GwkkwG. ..GGGG..", dict(G="9e9e9e", K="3a3a3a", w="eeeeee", k=INK)),
+    "🦔": (".SSSSSS. SSSSSSSS SSttttSS StkttktS .ttkktt. ..tttt..", dict(S="6d4c41", t="d7b98e", k=INK)),
+    "🐙": ("..OOOO.. .OOOOOO. .OkOOkO. .OOOOOO. OOOOOOOO O.O..O.O", dict(O="e57399", k=INK)),
+    "🐳": ("...c.c.. ....c... .BBBBB.B BBBBkBBB Bllllll. .BBBBB..", dict(B="4fa3e0", l="d6eaf8", c="aed6f1", k=INK)),
+    "🦉": ("B......B BB....BB BWWBBWWB BWkBBkWB BBBooBBB .BBBBBB.", dict(B="8d6e63", W="f5f5f5", o="f39c12", k=INK)),
+    "🐢": (".GGGG... GgGgGG.. GGgGgGll GgGgGGlk GGGGGGll .l..l...", dict(G="2e7d32", g="66bb6a", l="9ccc65", k=INK)),
+}
 # each section's colors (xterm-256): ACCENT for the bar beside its rows, counts, links; PILL behind its header
 ACCENT = dict(art=74, pr=141, skill=179, agent=176, shell=108, sess=152)
 PILL = dict(art=24, pr=61, skill=94, agent=96, shell=65, sess=30)
@@ -287,21 +319,47 @@ def short(text, width):
     return text.rstrip() + "…"
 
 
+def rgb(hex6, ground=38):
+    """The escape for color `hex6` (RRGGBB) as foreground (38) or background (48)."""
+    return f"\033[{ground};2;{int(hex6[0:2], 16)};{int(hex6[2:4], 16)};{int(hex6[4:6], 16)}m"
+
+
+def picture(critter):
+    """The critter's PIXELS picture as 3 lines of 8 columns, or None. Each cell draws its top pixel as the color
+    of an upper half block and its bottom pixel as the block's background (or a lower half block alone)."""
+    if critter not in PIXELS: return None
+    art, colors = PIXELS[critter]
+    px = [[colors.get(ch) for ch in row] for row in art.split()]
+    out = []
+    for top, bottom in zip(px[0::2], px[1::2]):
+        line = ""
+        for up, down in zip(top, bottom):
+            if up and down: line += f"{rgb(up)}{rgb(down, 48)}\u2580{R}"
+            elif up: line += f"{rgb(up)}\u2580{R}"
+            elif down: line += f"{rgb(down)}\u2584{R}"
+            else: line += " "
+        out.append(line)
+    return out
+
+
 def grid(sessions, width, room, targets, top, hover):
     """The 세션 section as a grid, in at most `room` lines: a cell per session of its animal, a short title under it,
-    and an orange line under that while it works; this panel's own session first, its cell on HERE_BG. Under the
+    and an orange line under that while it works; this panel's own session first, its cell on HERE_BG. The animals
+    are PIXELS pictures when every row fits that way (5 lines a row), else their emoji (3 lines a row). Under the
     grid, the full title of the session the mouse is over (`hover`, its terminal id), else of this panel's own.
     `top` is the panel line the grid starts at, for `targets` as in frame()."""
     a, w = ACCENT["sess"], width - 3
     per = max(1, w // GRID_CELL)
     cell = w // per
     rows = [sessions[i:i + per] for i in range(0, len(sessions), per)]
-    shown = rows[:max(0, (room - 3) // 3)]                     # 3 lines a row; the rule and 2 lines of title under them
+    tall = 5 if SESS_PIXELS and cell >= 8 and len(rows) * 5 + 3 <= room and any(s.get("critter") in PIXELS for s in sessions) else 3
+    shown = rows[:max(0, (room - 3) // tall)]                  # the rule and 2 lines of title go under the rows
     out = []
     for cells in shown:
-        lines = [[], [], []]
+        lines = [[] for _ in range(tall)]
         for s in cells:
-            parts = [center(s.get("critter") or badge(s), cell),
+            face = (picture(s.get("critter")) or ["", s.get("critter") or badge(s), ""]) if tall == 5 else [s.get("critter") or badge(s)]
+            parts = [center(f, cell) for f in face] + [
                      title_look(s) + center(short(s["title"], cell - 1), cell) + R,
                      fg(C["warn"]) + center("━━" if s["mark"] != IDLE_MARK else "", cell) + R]
             for i, part in enumerate(parts): lines[i].append(lit(part, cell) if s.get("is_here") else part)
