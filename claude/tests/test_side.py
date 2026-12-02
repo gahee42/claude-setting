@@ -211,6 +211,57 @@ class CharacterTests(unittest.TestCase):
         self.assertEqual(portraits, [])
         self.assertIn(side.CRITTERS[0], lines[0])
 
+    def test_big_pictures_when_every_row_fits(self):
+        rows = sessions("T0", "T1", "T2", "T3")
+        side.give_critters(rows)
+        rows[0]["is_here"] = True
+        targets, portraits = {}, []
+        with patch.object(side, "cell_pixels", return_value=(8, 22)):
+            lines = side.grid(rows, 34, 13, targets, 10, None, portraits)
+        # two rows of 5 lines (picture 3, short title, state), the rule, the own title with its small picture
+        self.assertEqual(portraits, [(10, 5, "chiikawa", 8, 3), (10, 15, "hachiware", 8, 3), (10, 25, "usagi", 8, 3),
+                                     (15, 5, "rakko", 8, 3), (21, 4, "chiikawa")])
+        self.assertEqual(len(lines), 12)
+        for line in range(10, 15):
+            self.assertEqual(side.hit(targets, 5, line), ("focus", "T0"))
+        self.assertEqual(side.hit(targets, 5, 15), ("focus", "T3"))
+        self.assertIn("세션 T0", lines[3])
+        self.assertTrue(all(f"\033[48;5;{side.HERE_BG}m" in lines[i] for i in range(5)))   # the own cell, all 5 lines
+        self.assertTrue(all(side.vlen(line) <= 34 for line in lines))
+        output = side.portrait_layer(portraits, set())
+        self.assertEqual(output.count("c=8,r=3,"), 4)
+        self.assertEqual(output.count("c=2,r=1,"), 1)
+        self.assertIn("\033[11;5H", output)
+
+    def test_big_pictures_keep_their_shape_inside_the_box(self):
+        with patch.object(side, "cell_pixels", return_value=(8, 22)):
+            self.assertEqual(side.picture_box("chiikawa", 8, 3), (8, 3))
+            self.assertEqual(side.picture_box("hitohafutaba", 8, 3), (8, 2))      # a pair, wider than tall
+            self.assertEqual(side.picture_box("mermaid", 8, 3), (8, 1))
+        with patch.object(side, "cell_pixels", return_value=(1, 2)):            # the terminal gave no pixels
+            self.assertEqual(side.picture_box("chiikawa", 8, 3), (6, 3))
+        for name in side.CHARACTERS:
+            cols, lines = side.picture_box(name, 8, 3)
+            self.assertTrue(1 <= cols <= 8 and 1 <= lines <= 3, name)
+
+    def test_small_pictures_when_a_row_would_not_fit_or_the_box_is_small(self):
+        rows = sessions("T0", "T1", "T2", "T3")
+        side.give_critters(rows)
+        portraits = []
+        side.grid(rows, 34, 12, {}, 0, None, portraits)                         # 2 rows of 5 and 3 need 13
+        self.assertTrue(portraits and all(len(p) == 3 for p in portraits))
+        portraits = []
+        with patch.object(side, "PORTRAIT_BOX", (2, 1)):
+            side.grid(rows, 34, 40, {}, 0, None, portraits)
+        self.assertTrue(portraits and all(len(p) == 3 for p in portraits))
+        with patch.object(side, "CHARACTER_ICONS", False):
+            rows = sessions("T0", "T1")
+            side.give_critters(rows)
+            portraits = []
+            lines = side.grid(rows, 34, 40, {}, 0, None, portraits)
+        self.assertEqual(portraits, [])
+        self.assertIn(side.CRITTERS[0], lines[0])                              # emoji stay one line a cell
+
     def test_frame_collects_grid_positions_inside_visible_rows(self):
         rows = sessions("T0", "T1", "T2", "T3")
         side.give_critters(rows)
