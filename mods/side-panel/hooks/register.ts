@@ -6,7 +6,8 @@
 // back to Claude Code. Elsewhere /side copies the command to paste into a split.
 // The split runs ~/.claude/side.py (claude/side.py in this repo), which reads the feed this
 // mod writes every two seconds, ~/.claude/side/<key>.json, and touches <key>.alive while it
-// runs. /side again, or the session's end, closes it; the feed names this Claude Code process too,
+// runs. The feed names the terminal the panel split from, so side.py can tell this session in
+// its list of Ghostty's sessions. /side again, or the session's end, closes it; the feed names this Claude Code process too,
 // so the panel also closes when the process is gone without an end (killed, crashed).
 
 import { atom, read, update } from 'claude-code'
@@ -33,6 +34,7 @@ const AUTO_DELAY_MS = 1_500 // let Claude Code draw its first frame before the t
 const MIN_COLUMNS = 110 // opened by itself only where Claude Code keeps 76 columns beside it
 
 // Change a tag when that value's fields change: a reload declines what an earlier version stored.
+// An optional field added keeps the tag, so a reload keeps an open panel.
 const open = atom({ plugin: 'side-panel', key: 'open' } as const, null, { shape: 'open-1' })
 const tasks = atom({ plugin: 'side-panel', key: 'tasks' } as const, [], { shape: 'tasks-1' })
 // The person closed it (/side, or by hand): a reload or /clear doesn't open it again; /side does.
@@ -142,6 +144,7 @@ async function writeFeed($: EngineInterface, home: string, current: Open, extra:
     sessionId: await $.session.id(),
     transcript: transcriptPath,
     termId: current.termId,
+    sessionTermId: current.sessionTermId,
     pid: (await claudeProcess($))?.pid,
     at: await $.clock.now(),
     agents: agentRows(await $.agent.list()),
@@ -188,7 +191,7 @@ async function openPanel(
   const script = splitScript(target, sideCommand(home, opened.key), [`PATH=${path}`], home)
   const made = (await osascript($, script, 10_000)).trim()
   if (!made) return opened
-  const placed = { ...opened, termId: made }
+  const placed = { ...opened, termId: made, sessionTermId: target }
   await update($, open, () => placed)
   await writeFeed($, home, placed)
   return placed
