@@ -13,8 +13,9 @@ feed has stood still for QUIET seconds (the mod was turned off). Ctrl+C closes i
 A saved change to this file or statusline.py restarts the panel in place, so open panels draw the new code.
 In Ghostty the last section shows every Claude Code session open in any Ghostty window, read from the
 terminals' titles, as a grid (SESS_GRID): a cell per session of its own Chiikawa character (as big as
-PORTRAIT_BOX when every row fits so, else two columns), a short title under it, and an orange line under that while it works, or a red "❗확인" while it waits on you to answer (a
-permission prompt, a question: the mod writes FEED_DIR/waiting/<pid>.json then). Under the grid, the full title of the session the mouse
+PORTRAIT_BOX when every row fits so, else two columns), a short title under it, and an orange line under that while it works, a red "❗확인" while it waits on your
+permission, or a blue "？선택" while it waits on your pick (a question, a picker such as /model): the mod writes
+FEED_DIR/waiting/<pid>.json then, with what it waits on. Under the grid, the full title of the session the mouse
 is over (mode 1003 reports the moves), else of this panel's own. A click on a cell or that title brings the
 session's window to the front, on whichever display it is. This panel's own session comes first, on
 HERE_BG: the terminal the panel split from, which the feed names, else the one session in the
@@ -58,7 +59,10 @@ CHARACTER_CROPS = dict(chiikawa=(16, 16, 144, 144), hachiware=(17, 17, 141, 141)
                       shimajiro=(62, 0, 126, 104), siren=(0, 0, 190, 136),
                       hitohafutaba=(0, 56, 252, 132), mermaid=(0, 84, 252, 100))
 BUSY_SIGN, IDLE_SIGN = "💦", "💤"   # beside a critter: its session works / is done and waits for your next message
-WAIT_SIGN = "❗"           # beside a critter: its session stopped mid-task till you answer (a permission prompt, a question)
+WAIT_SIGN = "❗"           # beside a critter: its session stopped mid-task till you allow something (a permission prompt)
+CHOICE_SIGN = "？"         # beside a critter: its session waits on your pick (a question, a picker such as /model).
+CHOICE_COLOR = 75         # The sign is full-width, unlike ❓ it takes a color, in two columns as an emoji; this one (xterm-256)
+CHOICE_WAITS = ("input needed", "dialog open", "goal proposal")   # what the mod says a session waits on that is a pick
 CRITTER_HOLD = 30         # seconds a session may be missing from Ghostty's list and still keep its critter
 HERE_BG = 23              # behind this panel's own session, first in the 세션 list (xterm-256)
 SESS_GRID = True          # the 세션 section as a grid of characters with short titles; False: a row per session
@@ -395,9 +399,10 @@ def portrait_layer(portraits, uploaded):
 
 def mark_waiting(sessions):
     """Set "is_waiting" on each session that waits on you to answer: the mod writes FEED_DIR/waiting/<pid>.json,
-    naming the session's Ghostty terminal, while its session waits, and removes it after. A file whose Claude
+    naming the session's Ghostty terminal and what it waits on, while its session waits, and removes it after.
+    "is_choosing" too where that is a pick (CHOICE_WAITS) rather than a permission. A file whose Claude
     Code process is gone (killed mid-prompt) is removed here; one being written, or unreadable, is skipped."""
-    folder, waiting = os.path.join(FEED_DIR, "waiting"), set()
+    folder, waiting = os.path.join(FEED_DIR, "waiting"), {}
     try: names = os.listdir(folder)
     except OSError: names = []
     for name in names:
@@ -412,20 +417,28 @@ def mark_waiting(sessions):
             try: os.unlink(path)
             except OSError: pass
             continue
-        waiting.add(mark.get("termId"))
-    for s in sessions: s["is_waiting"] = s["id"] in waiting
+        waiting[mark.get("termId")] = mark.get("waitingFor")
+    for s in sessions:
+        s["is_waiting"] = s["id"] in waiting
+        s["is_choosing"] = waiting.get(s["id"]) in CHOICE_WAITS
+
+
+def wait_sign(s):
+    """The sign of a session that waits on you: ？ in CHOICE_COLOR for a pick, ❗ for a permission."""
+    return f"\033[1m{fg(CHOICE_COLOR)}{CHOICE_SIGN}{R}" if s.get("is_choosing") else WAIT_SIGN
 
 
 def badge(s, room=99):
-    """What stands before a session's title: its critter with 💦 while it works, ❗ while it waits on you to answer,
-    💤 while it is done; Claude Code's own mark (spinner orange, ✳ dim, red while it waits on you) when it has
-    no critter or `room` columns are too few."""
+    """What stands before a session's title: its critter with 💦 while it works, ❗ while it waits on your
+    permission, ？ while it waits on your pick, 💤 while it is done; Claude Code's own mark (spinner orange,
+    ✳ dim, red or CHOICE_COLOR while it waits on you) when it has no critter or `room` columns are too few."""
     is_idle = s["mark"] == IDLE_MARK
     if s.get("critter"):
-        sign = WAIT_SIGN if s.get("is_waiting") else IDLE_SIGN if is_idle else BUSY_SIGN
+        sign = wait_sign(s) if s.get("is_waiting") else IDLE_SIGN if is_idle else BUSY_SIGN
         b = ("  " if s.get("portrait") else s["critter"]) + sign
         if vlen(b) <= room: return b
-    return fg(C["bad"] if s.get("is_waiting") else C["dim"] if is_idle else C["warn"]) + s["mark"] + R
+    color = (CHOICE_COLOR if s.get("is_choosing") else C["bad"]) if s.get("is_waiting") else C["dim"] if is_idle else C["warn"]
+    return fg(color) + s["mark"] + R
 
 
 def title_look(s):
@@ -437,7 +450,9 @@ def title_look(s):
 
 
 def under_line(s, cell):
-    """The line under a session's short title in the grid: red ❗확인 while it waits on you, orange ━━ while it works."""
+    """The line under a session's short title in the grid: red ❗확인 while it waits on your permission, ？선택 in
+    CHOICE_COLOR while it waits on your pick, orange ━━ while it works."""
+    if s.get("is_choosing"): return f"\033[1m{fg(CHOICE_COLOR)}" + center(short(CHOICE_SIGN + "선택", cell), cell) + R
     if s.get("is_waiting"): return fg(C["bad"]) + center(short(WAIT_SIGN + "확인", cell), cell) + R
     return fg(C["warn"]) + center("━━" if s["mark"] != IDLE_MARK else "", cell) + R
 
@@ -688,10 +703,15 @@ def frame(feed, width, rows, sessions=None, targets=None, hover=None, portraits=
         a = ACCENT["sess"]
         head = header("sess", "세션", len(sessions), bool(sessions))
         waiting = sum(bool(s.get("is_waiting")) for s in sessions)
+        picks = sum(bool(s.get("is_waiting") and s.get("is_choosing")) for s in sessions)
         busy = sum(s["mark"] != IDLE_MARK and not s.get("is_waiting") for s in sessions)
-        asks = f" · {fg(C['bad'])}{WAIT_SIGN} {waiting}{fg(C['stat_label'])}" if waiting else ""
-        counts = f"  {fg(C['stat_label'])}{BUSY_SIGN} {busy}{asks} · {IDLE_SIGN} {len(sessions) - busy - waiting}{R}"
-        out.append(head + counts if SESS_GRID and sessions and vlen(head + counts) <= width else head)
+        tally = [(None, BUSY_SIGN, busy), (C["bad"], WAIT_SIGN, waiting - picks), (CHOICE_COLOR, CHOICE_SIGN, picks),
+                 (None, IDLE_SIGN, len(sessions) - busy - waiting)]
+        tally = [(f"{fg(c)}{sign} {n}{fg(C['stat_label'])}" if c else f"{sign} {n}")
+                 for c, sign, n in tally if n or sign in (BUSY_SIGN, IDLE_SIGN)]   # ❗ and ？ only when some wait
+        joined = (f"  {fg(C['stat_label'])}{gap.join(tally)}{R}" for gap in (" · ", " "))   # no dots where they don't fit
+        counts = next((c for c in joined if vlen(head + c) <= width), "")
+        out.append(head + counts if SESS_GRID and sessions else head)
         if SESS_GRID:
             out += grid(sessions, width, rows - len(out), targets, len(out), hover, portraits)
             return out[:rows]
