@@ -7,6 +7,9 @@ The side-panel mod's /side opens it (Ghostty: a split to the left, sized to WIDT
 Ghostty terminal id of this split, the session's Claude Code pid, and the agents and background tasks
 the engine lists. The
 title, artifacts, PRs and skills come from statusline.py's own readers and caches, so the two agree.
+Under the session id, what the status line showed for this session: the model and effort with the cost and time,
+the repository and branch, and the context window's gauge; above the 세션 section, 사용량, the 5h, 7d and per-model
+weekly limits: statusline.py keeps what Claude Code hands it in ~/.claude/side/status/<session>.json.
 The panel exits (and Ghostty closes the split) when the feed says the session ended or /side
 closed it, when that Claude Code process is gone (killed, crashed: no end was written), or when the
 feed has stood still for QUIET seconds (the mod was turned off). Ctrl+C closes it too.
@@ -39,6 +42,13 @@ PR_MAX = 6                # PRs listed, newest first
 SKILL_MAX = 8             # skills listed, most recently used first
 STALE = 30                # seconds without a feed update before the panel says the session stopped answering
 QUIET = 120               # seconds without a feed update before the panel closes itself
+STATUS_KEEP = 7 * 86400   # seconds a session's status file (statusline.py writes one per session) outlives its last write
+GAUGE = "\u2501"          # ━ a gauge's line: the used part green, orange from 50%, red from 80%; the rest GAUGE_OFF
+GAUGE_OFF = 238           # a gauge's unused part (xterm-256)
+# the colors under the session id (xterm-256); the model and effort pills take statusline.py's (C, EFFORT_BG)
+BRANCH_FG = dict(clean=71, dirty=172)   # the branch: green with nothing to commit, orange with changes, as the status line
+FIGURE_FG = 252           # the cost, the time, and the labels before a gauge
+COST_FG, TIME_FG = 179, 110   # the icons before the cost and the time
 SESSIONS_EVERY = 2        # seconds between asking Ghostty for its terminals (the open panels share one answer)
 IDLE_MARK = "\u2733"      # ✳ the mark Claude Code puts before its title while it waits for you
 # the critter before each session in the 세션 list: handed out in this order as sessions show up, kept till the
@@ -72,8 +82,8 @@ HOVER_HOLD = 10           # seconds the title under the grid stays on the sessio
 PORTRAIT_BOX = (8, 3)     # columns and lines a character's picture may take in the grid, its own shape kept, when
                           # every row fits that way (2 lines more a row for the title and the state); (2, 1): small
 # each section's colors (xterm-256): ACCENT for the bar beside its rows, counts, links; PILL behind its header
-ACCENT = dict(art=74, pr=141, skill=179, agent=176, shell=108, sess=152)
-PILL = dict(art=24, pr=61, skill=94, agent=96, shell=65, sess=30)
+ACCENT = dict(art=74, pr=141, skill=179, agent=176, shell=108, usage=144, sess=152)
+PILL = dict(art=24, pr=61, skill=94, agent=96, shell=65, usage=58, sess=30)
 BAR = "\u258e"            # ▎ the bar beside a section's rows
 RULE = 238                # the line under the title
 BUTTON_BG, BUTTON_FG = 238, 252   # the 접기 / 펼치기 buttons
@@ -85,7 +95,7 @@ spec = importlib.util.spec_from_file_location("statusline", os.path.join(HERE, "
 sl = importlib.util.module_from_spec(spec); spec.loader.exec_module(sl)
 R, C, fg, vlen, render = sl.R, sl.C, sl.fg, sl.vlen, sl.render
 ICON = dict(title=sl.I_TITLE, sid=sl.I_SID, art=sl.I_ART, pr=sl.I_PR, agent=sl.I_AGENT, shell="\uf120", skill="\uf0d0",
-            sess="\uf2d0",
+            sess="\uf2d0", usage=sl.I_USAGE, dir=sl.I_DIR, branch=sl.I_BRANCH,
             running="\uf110", done="\uf00c", failed="\uf00d", idle="\uf28b")
 
 
@@ -622,6 +632,132 @@ def more(accent, n):
     return row(accent, f"{fg(C['stat_label'])}+{n}")
 
 
+def read_status(sid):
+    """What statusline.py last got from Claude Code for this session, and when (epoch seconds); ({}, 0) for none."""
+    try:
+        with open(os.path.join(sl.STATUS_DIR, f"{sid}.json"), encoding="utf-8") as f: saved = json.load(f)
+        return saved.get("d") or {}, float(saved.get("at") or 0)
+    except Exception: return {}, 0.0
+
+
+def prune_status(now=None):
+    """Remove the status files of sessions quiet for STATUS_KEEP seconds: statusline.py leaves one per session."""
+    now = now or time.time()
+    try: names = os.listdir(sl.STATUS_DIR)
+    except Exception: return
+    for name in names:
+        path = os.path.join(sl.STATUS_DIR, name)
+        try:
+            if now - os.path.getmtime(path) > STATUS_KEEP: os.unlink(path)
+        except Exception: pass
+
+
+def level_fg(pct):
+    """A figure's color, as the status line's: green under 50%, orange from 50%, red from 80%."""
+    return C["bad"] if pct >= 80 else C["warn"] if pct >= 50 else C["ok"]
+
+
+def gauge(pct, width):
+    """A line `width` columns long, used up to `pct`."""
+    pct = max(0.0, min(100.0, float(pct)))
+    n = round(pct / 100 * width)
+    return f"{fg(level_fg(pct))}{GAUGE * n}{fg(GAUGE_OFF)}{GAUGE * (width - n)}{R}"
+
+
+def percent(pct):
+    """`pct` in four columns, bold, colored as its gauge."""
+    return f"\033[1m{fg(level_fg(float(pct)))}{float(pct):>3.0f}%{R}"
+
+
+def changes(g):
+    """The working tree in words: conflicts, files changed, commits ahead (⇡) and behind (⇣) its upstream."""
+    bits, n = [], g["staged"] + g["mod"] + g["untr"]
+    if g["conf"]: bits.append(f"{fg(C['bad'])}충돌 {g['conf']}")
+    if n: bits.append(f"{fg(BRANCH_FG['dirty'])}변경 {n}")
+    if g["ahead"]: bits.append(f"{fg(FIGURE_FG)}{sl.I_AHEAD}{g['ahead']}")
+    if g["behind"]: bits.append(f"{fg(FIGURE_FG)}{sl.I_BEHIND}{g['behind']}")
+    return " ".join(bits) + R if bits else ""
+
+
+def figures(st, at, width):
+    """The cost, the time and the lines this session added and removed, on one line: the lines go first where it is
+    short of room. The time counts on from `at`: statusline.py runs only as Claude Code redraws."""
+    cost, bits = st.get("cost") or {}, []
+    def icon(glyph, hue): return f"{fg(hue)}{glyph} " if sl.RIGHT_ICONS else ""
+    if cost.get("total_cost_usd") is not None:
+        bits.append(f"{icon(sl.I_COST, COST_FG)}{fg(FIGURE_FG)}${float(cost['total_cost_usd']):.2f}")
+    if cost.get("total_duration_ms"):
+        spent = sl.fmt_duration(cost["total_duration_ms"] + max(0.0, time.time() - at) * 1000)
+        bits.append(f"{icon(sl.I_TIME, TIME_FG)}{fg(FIGURE_FG)}{spent}")
+    added, removed = cost.get("total_lines_added") or 0, cost.get("total_lines_removed") or 0
+    if added or removed: bits.append(f"{fg(C['ok'])}+{added} {fg(C['bad'])}\u2212{removed}")
+    while bits:
+        line = next((gap.join(bits) + R for gap in ("   ", "  ") if vlen(gap.join(bits)) <= width), "")
+        if line: return line
+        bits.pop()
+    return ""
+
+
+def session_block(st, at, width):
+    """This session's lines under its id, from what statusline.py got (`st`, at `at`): a blank line, the model and
+    effort pills, the branch, the context window's gauge, then the cost, time and lines. [] while there is none.
+    Each stops a column short of `width`: the erase after a line that fills the last column takes that column."""
+    if not st: return []
+    width -= 1
+    out = [""]
+    m = st.get("model") or {}
+    model = re.sub(r"\s*\(1M context\)", "", m.get("display_name") or m.get("id") or "", flags=re.I).strip()
+    effort = (st.get("effort") or {}).get("level") or st.get("effort_level") or ""
+    pills = render(([(C["model_bg"], C["model_fg"], f"\033[1m{model}")] if model else [])
+                   + ([(sl.EFFORT_BG.get(effort, 246), C["effort_fg"], effort)] if effort else []))
+    if pills: out.append(pills)
+
+    cwd = (st.get("workspace") or {}).get("current_dir") or st.get("cwd") or ""
+    g = sl.git_info(cwd) if cwd else None
+    if g:
+        twig = f"{ICON['branch']} " if sl.RIGHT_ICONS else ""
+        hue = fg(BRANCH_FG["dirty" if g["staged"] or g["mod"] or g["untr"] or g["conf"] else "clean"])
+        tree = changes(g)
+        tail = f" {tree}" if tree else ""
+        out.append(f"{hue}{twig}{cut(g['branch'], max(4, width - vlen(twig) - vlen(tail)))}{tail}{R}")
+
+    ctx = st.get("context_window") or {}
+    used, size = ctx.get("used_percentage"), ctx.get("context_window_size")
+    now = ctx.get("current_usage") or {}
+    tokens = sum(now.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+    if used is None and size and tokens: used = tokens * 100 / size
+    if used is not None:
+        out.append(f"{fg(FIGURE_FG)}ctx{R} {gauge(used, max(4, width - 9))} {percent(used)}")
+
+    line = figures(st, at, width)
+    if line: out.append(line)
+    return out if len(out) > 1 else []
+
+
+def usage_block(st, width):
+    """The 사용량 section: a gauge per usage window, 5h, 7d and the per-model weekly ones, and when each resets.
+    The 5h and 7d come with what statusline.py got (`st`), the per-model ones from its cache. [] with none.
+    A row stops a column short of `width`, as session_block's lines do."""
+    rl = sl.rate_windows(st)
+    rows = [(label, rl[k], FIGURE_FG) for k, label in (("five_hour", "5h"), ("seven_day", "7d"))
+            if isinstance(rl.get(k), dict) and rl[k].get("used_percentage") is not None]
+    rows += [(name, w, C["scoped_label"]) for name, w in sl.scoped_windows(rl)]   # pink, as on the status line
+    if not rows: return []
+    icon = f"{ICON['usage']} " if sl.RIGHT_ICONS else ""
+    out = [render([(PILL["usage"], 255, f"{icon}사용량")])]
+    w = width - 4                                              # what a row leaves for its text, the last column kept
+    label_w = max(vlen(label) for label, _, _ in rows) + 1
+    resets = [sl.fmt_reset(x.get("resets_at")) for _, x, _ in rows]
+    reset_w = max(vlen(r) for r in resets)
+    gauge_w = max(4, w - label_w - 5 - (reset_w + 1 if reset_w else 0))
+    for (label, x, hue), reset in zip(rows, resets):
+        pct = float(x["used_percentage"])
+        text = f"{fg(hue)}{label}{' ' * (label_w - vlen(label))}{gauge(pct, gauge_w)} {percent(pct)}"
+        if reset_w: text += f" {fg(C['stat_label'])}{reset:>{reset_w}}"
+        out.append(row(ACCENT["usage"], text))
+    return out
+
+
 def frame(feed, width, rows, sessions=None, targets=None, hover=None, portraits=None):
     """The panel's lines. `sessions` (Ghostty's, from session_rows) adds the last section and the fold
     button; `hover`, the terminal id of the session the mouse is over, picks the title under the grid.
@@ -642,6 +778,8 @@ def frame(feed, width, rows, sessions=None, targets=None, hover=None, portraits=
         targets[len(out)] = [(width - vlen(button) + 1, width, ("fold",))]
         pill += " " * max(1, width - vlen(pill) - vlen(button)) + button
     out.append(pill)
+    status, status_at = read_status(sid)
+    out += session_block(status, status_at, width)
     out.append(f"{fg(RULE)}{'─' * width}{R}")
     if feed.get("ended"):
         out.append(f"{fg(C['dim'])}세션이 끝났어요.{R}")
@@ -697,6 +835,9 @@ def frame(feed, width, rows, sessions=None, targets=None, hover=None, portraits=
         text = cut(t.get("label") or "", w - 2)
         out.append(row(a, f"{fg(C['warn'] if on else C['ok'])}{ICON['running'] if on else ICON['done']}{R} "
                           f"{fg(C['stat_fg'] if on else C['stat_label'])}{text}"))
+
+    usage = usage_block(status, width)
+    if usage: out += [""] + usage
 
     if sessions is not None:
         out.append("")
@@ -802,6 +943,7 @@ def main():
     targets, pending = {}, []                                  # what the mouse answers to per line; a cut report
     uploaded = set()                                          # character PNGs already stored in this terminal
     hover = {"id": None, "at": 0.0}                            # the session the mouse last went over in the grid, and when
+    prune_status()
     while True:
         try: open(alive, "a").close(); os.utime(alive)       # heartbeat: the mod stops feeding once this goes quiet
         except Exception: pass

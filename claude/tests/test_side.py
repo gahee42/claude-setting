@@ -16,6 +16,16 @@ side = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(side)
 
 
+def setUpModule():
+    """No test reads this machine's usage cache or status files, or starts statusline-usage.py's fetch."""
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    for context in (patch.object(side.sl, "usage_windows", return_value={}),
+                    patch.object(side.sl, "STATUS_DIR", tmp.name)):
+        context.start()
+        unittest.addModuleCleanup(context.stop)
+
+
 def sessions(*ids):
     return [dict(id=tid, window="W1", mark=side.IDLE_MARK, title="세션 " + tid) for tid in ids]
 
@@ -582,6 +592,131 @@ class PrClickTests(unittest.TestCase):
             for bad in ("", None, "file:///etc/passwd", "-a Calculator", "http://x/y", "https://x y", "https://x\"y"):
                 side.open_url(bad)
             popen.assert_not_called()
+
+
+STATUS = {
+    "session_id": "S1", "workspace": {"current_dir": "/work/app"},
+    "model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5 (1M context)"}, "effort": {"level": "xhigh"},
+    "context_window": {"used_percentage": 16, "context_window_size": 1000000},
+    "cost": {"total_cost_usd": 1.66, "total_duration_ms": 222000},
+    "rate_limits": {"five_hour": {"used_percentage": 52, "resets_at": "2099-01-01T00:00:00Z"},
+                    "seven_day": {"used_percentage": 84, "resets_at": "2099-01-01T00:00:00Z"}},
+}
+GIT = dict(branch="feat/a-rather-long-branch-name", ahead=2, behind=0, repo="app", top="/work/app", rel=".",
+           staged=1, mod=2, untr=0, conf=0)
+FABLE = {"model:fable": {"label": "Fable 5.2", "used_percentage": 100, "resets_at": "2099-01-01T00:00:00Z"}}
+
+
+class StatusTests(unittest.TestCase):
+    """What the status line showed, drawn in the panel: under the session id, and 사용량 above the sessions."""
+
+    def setUp(self):
+        for context in (patch.object(side.sl, "git_info", return_value=dict(GIT)),
+                        patch.object(side.sl, "usage_windows", return_value=dict(FABLE)),
+                        patch.object(side.sl, "session_title", return_value="세션 제목"),
+                        patch.object(side.sl, "session_outputs", return_value=([], [], []))):
+            context.start()
+            self.addCleanup(context.stop)
+
+    def plain(self, lines):
+        return [side.sl.ANSI.sub("", line) for line in lines]
+
+    def test_session_block_under_the_id_keeps_the_last_column(self):
+        lines = side.session_block(STATUS, side.time.time(), 34)
+        self.assertTrue(all(side.vlen(line) <= 33 for line in lines))   # a full line loses its last column
+        text = self.plain(lines)
+        self.assertEqual(len(text), 5)
+        self.assertEqual(text[0], "")                                     # room under the session id
+        self.assertIn("Opus 5.5" + side.sl.R_CAP, text[1])                # a pill; no "(1M context)"
+        self.assertIn("xhigh" + side.sl.R_CAP, text[1])
+        self.assertIn(side.sl.bg(side.C["model_bg"]), lines[1])            # the status line's model pill
+        self.assertIn("feat/a-rather-long", text[2])
+        self.assertNotIn("app", "".join(text))                            # no repository: the 세션 grid groups by it
+        self.assertIn(side.fg(side.BRANCH_FG["dirty"]), lines[2])          # orange: there are changes
+        self.assertIn("변경 3", text[2])                                  # staged and modified files, together
+        self.assertIn("⇡2", text[2])
+        self.assertTrue(text[3].startswith("ctx ") and text[3].endswith(" 16%"))
+        self.assertEqual(side.vlen(lines[3]), 33)
+        self.assertIn("$1.66", text[4])
+        self.assertTrue(text[4].endswith("3m42s"))
+
+    def test_a_clean_branch_is_green(self):
+        with patch.object(side.sl, "git_info", return_value=dict(GIT, branch="main", ahead=0, staged=0, mod=0)):
+            lines = side.session_block(STATUS, side.time.time(), 34)
+        self.assertTrue(self.plain(lines)[2].endswith("main"))
+        self.assertIn(side.fg(side.BRANCH_FG["clean"]), lines[2])          # green: nothing to commit
+
+    def test_the_figures_carry_the_lines_changed_and_drop_them_when_short_of_room(self):
+        busy = dict(STATUS, cost=dict(STATUS["cost"], total_lines_added=120, total_lines_removed=30))
+        line = side.figures(busy, side.time.time(), 33)
+        self.assertTrue(self.plain([line])[0].endswith("+120 −30"))
+        self.assertIn(side.fg(side.C["ok"]) + "+120", line)
+        self.assertIn(side.fg(side.C["bad"]) + "−30", line)
+        tight = self.plain([side.figures(busy, side.time.time(), 18)])[0]
+        self.assertIn("$1.66", tight)
+        self.assertNotIn("+120", tight)
+
+    def test_the_time_counts_on_from_statusline_last_write(self):
+        text = self.plain(side.session_block(STATUS, side.time.time() - 60, 34))
+        self.assertTrue(text[4].endswith("4m42s"))
+
+    def test_usage_rows_line_up_and_turn_orange_then_red(self):
+        lines = side.usage_block(STATUS, 34)
+        text = self.plain(lines)
+        self.assertIn("사용량", text[0])
+        self.assertEqual([t.split()[1] for t in text[1:]], ["5h", "7d", "Fable"])
+        self.assertTrue(all(side.vlen(line) == 33 for line in lines[1:]))
+        self.assertEqual({t.index("%") for t in text[1:]}, {text[1].index("%")})   # the figures in one column
+        self.assertIn("\033[1m" + side.fg(side.C["warn"]) + " 52%", lines[1])
+        self.assertIn("\033[1m" + side.fg(side.C["bad"]) + " 84%", lines[2])
+        self.assertIn("\033[1m" + side.fg(side.C["bad"]) + "100%", lines[3])
+        self.assertIn(side.fg(side.C["scoped_label"]) + "Fable", lines[3])   # pink, as on the status line
+
+    def test_a_calm_figure_is_green(self):
+        calm = dict(STATUS, rate_limits={"five_hour": {"used_percentage": 12}})
+        with patch.object(side.sl, "usage_windows", return_value={}):
+            lines = side.usage_block(calm, 34)
+        self.assertEqual(len(lines), 2)
+        self.assertIn(side.fg(side.C["ok"]) + " 12%", lines[1])
+        self.assertNotIn(side.fg(side.C["warn"]), lines[1])
+
+    def test_nothing_known_draws_nothing(self):
+        self.assertEqual(side.session_block({}, 0, 34), [])
+        with patch.object(side.sl, "usage_windows", return_value={}):
+            self.assertEqual(side.usage_block({}, 34), [])
+
+    def test_frame_puts_the_session_above_the_rule_and_usage_above_the_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(side.sl, "STATUS_DIR", tmp):
+            Path(tmp, "S1.json").write_text(json.dumps({"at": side.time.time(), "d": STATUS}))
+            feed = {"sessionId": "S1", "at": side.time.time() * 1000}
+            text = self.plain(side.frame(feed, 34, 80, [], {}))
+        rule = next(i for i, t in enumerate(text) if t.startswith("─"))
+        self.assertEqual(text[2], "")
+        self.assertIn("Opus 5.5", text[3])
+        self.assertLess(3, rule)
+        usage = next(i for i, t in enumerate(text) if "사용량" in t)
+        sessions = next(i for i, t in enumerate(text) if "세션" in t and i > rule)
+        self.assertLess(rule, usage)
+        self.assertLess(usage, sessions)
+
+    def test_old_status_files_are_pruned(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(side.sl, "STATUS_DIR", tmp):
+            old, new = Path(tmp, "old.json"), Path(tmp, "new.json")
+            old.write_text("{}"); new.write_text("{}")
+            stale = side.time.time() - side.STATUS_KEEP - 10
+            os.utime(old, (stale, stale))
+            side.prune_status()
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["new.json"])
+
+    def test_statusline_keeps_its_input_for_the_panel_under_the_session_id(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(side.sl, "STATUS_DIR", tmp):
+            side.sl.save_status(STATUS)
+            side.sl.save_status(dict(STATUS, session_id="../escape"))      # not a file name: nothing written
+            with patch.object(side.sl, "SAVE_FOR_PANEL", False): side.sl.save_status(dict(STATUS, session_id="S2"))
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ["S1.json"])
+            st, at = side.read_status("S1")
+        self.assertEqual(st, STATUS)
+        self.assertAlmostEqual(at, side.time.time(), delta=5)
 
 
 if __name__ == "__main__":
