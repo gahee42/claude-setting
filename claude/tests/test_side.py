@@ -290,10 +290,78 @@ class WaitingTests(unittest.TestCase):
         self.folder = Path(tmp.name, "waiting")
         self.folder.mkdir()
 
-    def wait_on(self, term_id, pid):
+    def wait_on(self, term_id, pid, waiting_for="permission prompt"):
         path = self.folder / f"{pid}.json"
-        path.write_text(json.dumps({"termId": term_id, "pid": pid, "waitingFor": "permission prompt", "at": 1}))
+        path.write_text(json.dumps({"termId": term_id, "pid": pid, "waitingFor": waiting_for, "at": 1}))
         return path
+
+    def test_a_pick_is_told_from_a_permission(self):
+        for pid, (term_id, why) in enumerate([("T1", "permission prompt"), ("T2", "dialog open"),
+                                              ("T3", "input needed"), ("T4", "goal proposal"),
+                                              ("T5", "sandbox request"), ("T6", "")], start=100):
+            self.wait_on(term_id, pid, why)
+        rows = sessions("T0", "T1", "T2", "T3", "T4", "T5", "T6")
+        with patch.object(side, "is_gone", lambda pid: False):
+            side.mark_waiting(rows)
+        self.assertEqual([s["is_waiting"] for s in rows], [False] + [True] * 6)
+        self.assertEqual([s["is_choosing"] for s in rows], [False, False, True, True, True, False, False])
+
+    def test_choosing_signs(self):
+        row = sessions("T0")[0]
+        side.give_critters([row])
+        row["is_waiting"] = row["is_choosing"] = True
+        self.assertIn(side.CHOICE_SIGN, side.badge(row))
+        self.assertNotIn(side.WAIT_SIGN, side.badge(row))
+        self.assertIn(str(side.CHOICE_COLOR), side.badge(row))
+        self.assertEqual(side.vlen(side.badge(row)), side.vlen(side.CRITTERS[0] + side.WAIT_SIGN))   # same width as ❗
+        self.assertIn(str(side.CHOICE_COLOR), side.badge(row, 3))   # no room: Claude Code's mark, in its color
+        self.assertNotIn(str(side.C["bad"]), side.badge(row, 3))
+        self.assertIn("선택", side.under_line(row, 10))
+        self.assertNotIn("확인", side.under_line(row, 10))
+        self.assertEqual(side.vlen(side.under_line(row, 10)), 10)
+        self.assertNotEqual(side.title_look(row), side.fg(side.C["stat_label"]))   # not dimmed like a done one
+
+    def test_counts_split_permission_from_pick(self):
+        self.wait_on("T1", 100)
+        self.wait_on("T2", 101, "dialog open")
+        rows = sessions("T0", "T1", "T2", "T3")
+        rows[3]["mark"] = "✻"                                   # works
+        side.give_critters(rows)
+        with patch.object(side, "is_gone", lambda pid: False):
+            side.mark_waiting(rows)
+        feed = dict(sessionId="demo", at=side.time.time() * 1000)
+        lines = side.frame(feed, 34, 40, rows, {})
+        head = next(line for line in lines if "세션" in line and side.BUSY_SIGN in line)
+        plain = side.sl.ANSI.sub("", head)
+        # four counts with dots take 37 columns: at 34 they drop the dots, and keep them where there is room
+        self.assertIn(f"{side.BUSY_SIGN} 1 {side.WAIT_SIGN} 1 {side.CHOICE_SIGN} 1 {side.IDLE_SIGN} 1", plain)
+        wide = side.sl.ANSI.sub("", next(line for line in side.frame(feed, 40, 40, rows, {})
+                                         if "세션" in line and side.BUSY_SIGN in line))
+        self.assertIn(f"{side.BUSY_SIGN} 1 · {side.WAIT_SIGN} 1 · {side.CHOICE_SIGN} 1 · {side.IDLE_SIGN} 1", wide)
+        self.assertTrue(any("확인" in line for line in lines))
+        self.assertTrue(any("선택" in line for line in lines))
+        self.assertTrue(all(side.vlen(line) <= 34 for line in lines))
+
+    def test_only_picks_leave_no_permission_count(self):
+        self.wait_on("T1", 100, "input needed")
+        rows = sessions("T0", "T1")
+        side.give_critters(rows)
+        with patch.object(side, "is_gone", lambda pid: False):
+            side.mark_waiting(rows)
+        feed = dict(sessionId="demo", at=side.time.time() * 1000)
+        lines = side.frame(feed, 34, 40, rows, {})
+        self.assertFalse(any(side.WAIT_SIGN in line for line in lines))
+        self.assertTrue(any(side.CHOICE_SIGN in line for line in lines))
+
+    def test_folded_strip_shows_the_pick(self):
+        self.wait_on("T1", 100, "dialog open")
+        rows = sessions("T0", "T1")
+        side.give_critters(rows)
+        with patch.object(side, "is_gone", lambda pid: False):
+            side.mark_waiting(rows)
+        lines = side.strip({}, 12, 20, rows, {})
+        self.assertTrue(any(side.CHOICE_SIGN in line for line in lines))
+        self.assertTrue(all(side.vlen(line) <= 12 for line in lines))
 
     def test_only_the_named_terminal_of_a_live_process_waits(self):
         self.wait_on("T1", os.getpid())
