@@ -12,9 +12,10 @@ closed it, when that Claude Code process is gone (killed, crashed: no end was wr
 feed has stood still for QUIET seconds (the mod was turned off). Ctrl+C closes it too.
 A saved change to this file or statusline.py restarts the panel in place, so open panels draw the new code.
 In Ghostty the last section lists every Claude Code session open in any Ghostty window, read from the
-terminals' titles; a click on one brings its window to the front, on whichever display it is.
+terminals' titles, each behind its own animal (CRITTERS) with 💦 while it works or 💤 while it waits;
+a click on one brings its window to the front, on whichever display it is.
 The 접기 button at the right of the session id folds the panel as narrow as Ghostty lets a split go (a tenth
-of it and its neighbour): a strip of the sessions' marks and short titles, each still a click to its
+of it and its neighbour): a strip of the sessions' animals and short titles, each still a click to its
 window; a click anywhere else on the strip unfolds it.
 """
 import fcntl, importlib.util, json, os, re, select, signal, struct, subprocess, sys, termios, time
@@ -30,6 +31,11 @@ STALE = 30                # seconds without a feed update before the panel says 
 QUIET = 120               # seconds without a feed update before the panel closes itself
 SESSIONS_EVERY = 2        # seconds between asking Ghostty for its terminals (the open panels share one answer)
 IDLE_MARK = "\u2733"      # ✳ the mark Claude Code puts before its title while it waits for you
+# the critter before each session in the 세션 list: handed out in this order as sessions show up, kept till the
+# session closes, and from the start again past the last. [] puts back Claude Code's own marks (✳, spinner)
+CRITTERS = "🐻 🐰 🐱 🐶 🐹 🐥 🐼 🐨 🦊 🐸 🐧 🐯 🦁 🐷 🐮 🐵 🐭 🦄 🦦 🦝 🦔 🐙 🐳 🦉 🐢".split()
+BUSY_SIGN, IDLE_SIGN = "💦", "💤"   # beside a critter: its session works / waits for you
+CRITTER_HOLD = 30         # seconds a session may be missing from Ghostty's list and still keep its critter
 # each section's colors (xterm-256): ACCENT for the bar beside its rows, counts, links; PILL behind its header
 ACCENT = dict(art=74, pr=141, skill=179, agent=176, shell=108, sess=152)
 PILL = dict(art=24, pr=61, skill=94, agent=96, shell=65, sess=30)
@@ -172,6 +178,53 @@ def session_rows(terms):
         if len(title) < 3 or title[1] != " " or title[0].isalnum() or title[0] in "~/.": continue
         out.append(dict(window=window, id=term_id, mark=title[0], title=title[2:].strip()))
     return sorted(out, key=lambda s: s["window"])             # stable: a window's own order is kept
+
+
+def give_critters(sessions):
+    """Set each session's "critter" from CRITTERS. A session, known by its Ghostty terminal, keeps its place
+    while it is open; a new one takes the first place no other holds. The places live in FEED_DIR, so every
+    open panel gives a session the same critter. One missing from the list (its title swapped for a moment,
+    a failed ask) keeps its place for CRITTER_HOLD seconds, so a blip does not shuffle them."""
+    if not CRITTERS: return
+    path = os.path.join(FEED_DIR, "critters.json")
+    try:
+        with open(path, encoding="utf-8") as f: saved = json.load(f)
+        held = {k: int(v) for k, v in saved["held"].items()}
+        gone = {k: float(v) for k, v in saved["gone"].items() if k in held}
+    except Exception: saved, held, gone = None, {}, {}
+    now, open_ids = time.time(), {s["id"] for s in sessions}
+    for tid in list(held):
+        if tid in open_ids: gone.pop(tid, None)
+        elif now - gone.setdefault(tid, now) > CRITTER_HOLD: del held[tid], gone[tid]
+    taken, place = set(held.values()), 0
+    for s in sessions:
+        if s["id"] not in held:
+            while place in taken: place += 1
+            held[s["id"]] = place; taken.add(place)
+        s["critter"] = CRITTERS[held[s["id"]] % len(CRITTERS)]
+    if {"held": held, "gone": gone} != saved:
+        try:
+            tmp = f"{path}.{os.getpid()}"
+            with open(tmp, "w", encoding="utf-8") as f: json.dump({"held": held, "gone": gone}, f)
+            os.replace(tmp, path)
+        except Exception: pass
+
+
+def badge(s, room=99):
+    """What stands before a session's title: its critter with 💦 while it works or 💤 while it waits for you;
+    Claude Code's own mark (spinner orange, ✳ dim) when it has no critter or `room` columns are too few."""
+    is_idle = s["mark"] == IDLE_MARK
+    if s.get("critter"):
+        b = s["critter"] + (IDLE_SIGN if is_idle else BUSY_SIGN)
+        if vlen(b) <= room: return b
+    return fg(C["dim"] if is_idle else C["warn"]) + s["mark"] + R
+
+
+def title_look(s, is_here):
+    """A session title's style: bold for this panel's own session. Beside a critter, a waiting session's title
+    is dimmer, since 💤 and 💦 do not tell apart by color the way the orange spinner did."""
+    if is_here: return f"\033[1m{fg(C['title_fg'])}"
+    return fg(C["stat_label"] if s.get("critter") and s["mark"] == IDLE_MARK else C["stat_fg"])
 
 
 def focus_terminal(term_id):
@@ -323,10 +376,9 @@ def frame(feed, width, rows, sessions=None, targets=None):
         shown = sessions if len(sessions) <= room else sessions[:max(0, room - 1)]
         for s in shown:
             is_here = bool(own) and s["title"] == own          # this panel's own session
-            mark = fg(C["dim"] if s["mark"] == IDLE_MARK else C["warn"]) + s["mark"] + R
-            look = f"\033[1m{fg(C['title_fg'])}" if is_here else fg(C["stat_fg"])
+            mark = badge(s)
             targets[len(out)] = (1, ("focus", s["id"]))
-            out.append(row(a, f"{mark} {look}{cut(s['title'], w - 2)}"))
+            out.append(row(a, f"{mark} {title_look(s, is_here)}{cut(s['title'], w - vlen(mark) - 1)}"))
         if len(shown) < len(sessions): out.append(more(a, len(sessions) - len(shown)))
     return out[:rows]
 
@@ -339,11 +391,11 @@ def strip(feed, width, rows, sessions, targets):
     shown = sessions if len(sessions) <= rows - 2 else sessions[:max(0, rows - 3)]
     for s in shown:
         is_here = bool(own) and s["title"] == own
-        color = C["dim"] if s["mark"] == IDLE_MARK else C["warn"]
-        look = f"\033[1m{fg(C['title_fg'])}" if is_here else fg(C["stat_fg"])
-        name = f" {look}{cut(s['title'], width - 3)}" if width >= 5 else ""
+        mark = badge(s, width - 1)                             # the first column is the bar
+        room = width - 2 - vlen(mark)
+        name = f" {title_look(s, is_here)}{cut(s['title'], room)}" if room >= 2 else ""
         targets[len(out)] = (1, ("focus", s["id"]))
-        out.append(f"{fg(ACCENT['sess']) + BAR if is_here else ' '}{R}{fg(color)}{s['mark']}{R}{name}{R}")
+        out.append(f"{fg(ACCENT['sess']) + BAR if is_here else ' '}{R}{mark}{name}{R}")
     if len(shown) < len(sessions): out.append(f"{fg(C['stat_label'])}+{min(99, len(sessions) - len(shown))}{R}")
     return out[:rows]
 
@@ -409,6 +461,7 @@ def main():
             fit_width(feed["termId"], FOLDED if folded else WIDTH); fitted = True
         cols, rows, _ = term_size()
         sessions = session_rows(ghostty_terms()) if in_ghostty else None
+        if sessions is not None: give_critters(sessions)
         targets = {}
         if folded and sessions is not None: lines = strip(feed, max(1, cols), max(1, rows), sessions, targets)
         else: lines = frame(feed, max(10, cols), max(1, rows), sessions, targets)
