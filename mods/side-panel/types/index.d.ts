@@ -1,5 +1,9 @@
-/** The split /side opened: the feed's key, and the Ghostty terminal id when Ghostty made it. */
-export type Open = { key: string; termId: string; openedAt: number }
+/**
+ * The split /side opened: the feed's key, and the Ghostty terminal id when Ghostty made it.
+ * `sessionTermId`: the terminal it split, this session's own, so side.py can tell this session
+ * in its list of sessions. Absent where no split was made, and in what an earlier version stored.
+ */
+export type Open = { key: string; termId: string; openedAt: number; sessionTermId?: string }
 
 /** A background shell, monitor or workflow; `isRunning` false once it left the in-flight list. */
 export type Task = { id: string; label: string; isRunning: boolean }
