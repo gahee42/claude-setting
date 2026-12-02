@@ -415,7 +415,8 @@ class RepoTests(unittest.TestCase):
         rows[0]["is_here"] = True
         for s in rows: s["portrait"] = "chiikawa"
         targets, portraits = {}, []
-        lines = side.grid(rows, 34, 40, targets, 0, None, portraits)
+        with patch.object(side, "PORTRAIT_BOX", (2, 1)):           # small pictures: 3 lines a row
+            lines = side.grid(rows, 34, 40, targets, 0, None, portraits)
         plain = [side.sl.ANSI.sub("", line) for line in lines]
         self.assertIn("app 4 ─", plain[0])
         self.assertIn("tool 1 ─", plain[7])                    # app: 1 line + 2 rows of 3 lines
@@ -427,6 +428,31 @@ class RepoTests(unittest.TestCase):
         self.assertEqual([(line, column) for line, column, _ in portraits],
                          [(1, 8), (1, 18), (1, 28), (4, 8), (8, 8), (12, 4)])
         self.assertTrue(all(side.vlen(line) <= 34 for line in lines))
+
+    def test_big_pictures_sit_under_the_repo_lines(self):
+        rows = side.group_repos(self.placed(self.app, self.tool, self.app, self.app, self.app))
+        for s in rows: s["portrait"] = "chiikawa"
+        targets, portraits = {}, []
+        with patch.object(side, "cell_pixels", return_value=(8, 22)):
+            lines = side.grid(rows, 34, 40, targets, 0, None, portraits)
+        plain = [side.sl.ANSI.sub("", line) for line in lines]
+        self.assertIn("app 4 ─", plain[0])
+        self.assertIn("tool 1 ─", plain[11])                   # app: 1 line + 2 rows of 5 lines
+        self.assertEqual([(line, column) for line, column, *_ in portraits],
+                         [(1, 5), (1, 15), (1, 25), (6, 5), (12, 5)])
+        self.assertEqual(side.hit(targets, 5, 12), ("focus", "T1"))
+        self.assertIsNone(side.hit(targets, 5, 11))
+        self.assertTrue(all(side.vlen(line) <= 34 for line in lines))
+
+    def test_repo_lines_count_when_deciding_on_big_pictures(self):
+        rows = side.group_repos(self.placed(self.app, self.tool, self.app, self.app, self.app))
+        for s in rows: s["portrait"] = "chiikawa"
+        # 3 rows of 5 and the 3 under them are 18 lines; the 2 repo lines make it 20
+        for room, is_big in ((19, False), (20, True)):
+            portraits = []
+            with patch.object(side, "cell_pixels", return_value=(8, 22)):
+                side.grid(rows, 34, room, {}, 0, None, portraits)
+            self.assertEqual(any(len(p) == 5 for p in portraits), is_big, room)
 
     def test_grid_sends_groups_that_miss_to_the_count(self):
         rows = side.group_repos(self.placed(self.app, self.tool, self.plain, self.app))
