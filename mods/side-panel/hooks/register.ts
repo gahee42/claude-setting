@@ -9,9 +9,12 @@
 // runs. The feed names the terminal the panel split from, so side.py can tell this session in
 // its list of Ghostty's sessions. /side again, or the session's end, closes it; the feed names this Claude Code process too,
 // so the panel also closes when the process is gone without an end (killed, crashed).
+// While this session waits on the person (a permission prompt, a question), the mod writes
+// ~/.claude/side/waiting/<pid>.json naming its Ghostty terminal, and removes it once the wait ends,
+// so every open panel can mark this session apart from one that is only idle.
 
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, SessionState } from 'claude-code'
 
 import type { Open } from '../types'
 import {
@@ -46,6 +49,15 @@ type Extra = { ended?: true; closed?: true }
 let carried: Open | null = null
 // This session's Claude Code process, looked up once per load.
 let owner: { tty: string; pid: number } | null = null
+// This session's Ghostty terminal, once a lookup found it: kept, since each lookup flashes the title.
+let ownTermId = ''
+// The last session.state this load heard; before any, $.session.info() says.
+let heard: SessionState | undefined
+// A person's session. A `claude -p` run from inside one finds that session's tty and pid as its own,
+// so it would mark the wrong session; only an interactive one writes the waiting file.
+let isInteractive = false
+// The waiting file's writes and removals, one after another, so the last state wins.
+let waitSync: Promise<void> = Promise.resolve()
 
 export const register: Register = (on, options) => {
   const autoOpen = options.autoOpen !== false
@@ -61,7 +73,16 @@ export const register: Register = (on, options) => {
         void openByItself($)
       })
     }
+    isInteractive = e.isInteractive
+    void syncWaiting($) // a reload: a file left from before it goes, or stays while the wait does
     return started
+  })
+
+  on('session.state', async ($, e, next) => {
+    const told = await next(e)
+    heard = e
+    await syncWaiting($)
+    return told
   })
 
   on('command.run', { command: 'side' }, async ($, e) => {
@@ -154,6 +175,33 @@ async function writeFeed($: EngineInterface, home: string, current: Open, extra:
   await $.fs.write(`${home}/.claude/side/${current.key}.json`, JSON.stringify(feed))
 }
 
+/** Queues bringing the waiting file in line with the session's state; resolves once it is. */
+function syncWaiting($: EngineInterface): Promise<void> {
+  waitSync = waitSync.then(() => writeWaiting($)).catch(() => undefined)
+  return waitSync
+}
+
+/**
+ * While the session waits on the person, ~/.claude/side/waiting/<pid>.json names its Ghostty
+ * terminal; otherwise there is none. Ghostty only: side.py finds sessions by their terminal.
+ */
+async function writeWaiting($: EngineInterface): Promise<void> {
+  if (!isInteractive || (await $.env.get('TERM_PROGRAM')) !== 'ghostty') return
+  const home = await $.env.get('HOME')
+  const pid = (await claudeProcess($))?.pid
+  if (!home || !pid) return
+  const path = `${home}/.claude/side/waiting/${pid}.json`
+  const state = heard ?? (await $.session.info()).state
+  if (state?.status !== 'waiting') {
+    if (await $.fs.exists(path)) await $.fs.remove(path)
+    return
+  }
+  const termId = (await read($, open))?.sessionTermId || ownTermId || (await ownTerminal($))?.termId
+  if (!termId) return
+  const mark = { termId, pid, waitingFor: state.waitingFor ?? '', at: await $.clock.now() }
+  await $.fs.write(path, JSON.stringify(mark))
+}
+
 /** As a session starts, in Ghostty, wide enough, and not closed by the person earlier. */
 async function openByItself($: EngineInterface): Promise<void> {
   if ((await read($, open)) || (await read($, dismissed))) return
@@ -209,6 +257,7 @@ async function ownTerminal($: EngineInterface): Promise<{ termId: string; column
   if (!tty) return null
   const size = (await output($, ['stty', '-f', `/dev/${tty}`, 'size'])).trim().split(/\s+/)
   const termId = (await osascript($, findOwnScript(tty, `claude-side-${crypto.randomUUID()}`), 10_000)).trim()
+  if (termId) ownTermId = termId
   return termId ? { termId, columns: Number(size[1] ?? 0) } : null
 }
 
