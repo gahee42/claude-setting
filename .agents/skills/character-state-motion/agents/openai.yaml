@@ -1,0 +1,4 @@
+interface:
+  display_name: "캐릭터 상태 모션"
+  short_description: "원작에서 확인한 표정과 손동작을 작은 상태 아이콘으로 제작하고 검증해요"
+  default_prompt: "$character-state-motion으로 지정한 행동을 원작과 대조하고, 64px에서 읽히는 개성 있는 상태 모션을 만들어줘."
