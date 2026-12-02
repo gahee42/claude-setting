@@ -29,7 +29,8 @@ the repository it belongs to. This panel's own session's repository comes first,
 The 접기 button at the right of the session id folds the panel as narrow as Ghostty lets a split go (a tenth
 of it and its neighbour): a strip of the sessions' characters and short titles, each still a click to its
 window; a click anywhere else on the strip unfolds it.
-In Ghostty a plain click on a PR's row opens the PR in the browser (clicks come to the panel there).
+In Ghostty a plain click on an artifact's or a PR's row opens it in the browser (clicks come to the panel
+there, so a link's Cmd+click never reaches Ghostty).
 In Ghostty a click on the session id pill copies the whole session id (the pill shows its first 8 characters),
 and "✓ 복사됨" stands beside it for COPIED_HOLD seconds.
 """
@@ -809,6 +810,7 @@ def frame(feed, width, rows, sessions=None, targets=None, hover=None, portraits=
     a = ACCENT["art"]
     out.append(header("art", "아티팩트", len(arts), bool(arts)))
     for url, title in list(reversed(arts))[:ART_MAX]:
+        targets[len(out)] = [(1, width, ("open", url))]      # a click on the row opens the artifact in the browser
         out.append(row(a, f"{fg(a)}{sl.art_link(url, title, w)}"))
     if len(arts) > ART_MAX: out.append(more(a, len(arts) - ART_MAX))
     out.append("")
@@ -930,7 +932,7 @@ def main():
     key = sys.argv[1]
     in_ghostty = os.environ.get("TERM_PROGRAM") == "ghostty"
     # title, alternate screen, no cursor, the wheel no longer turned into arrow keys there (mode 1007),
-    # and in Ghostty clicks and moves reported to us (1000, 1003, as SGR 1006) for the session grid and PR rows
+    # and in Ghostty clicks and moves reported to us (1000, 1003, as SGR 1006) for the session grid, artifact and PR rows
     sys.stdout.write("\033]2;side\007\033[?1049h\033[?25l\033[?1007l" + ("\033[?1000h\033[?1003h\033[?1006h" if in_ghostty else ""))
     sys.stdout.flush()
     set_echo(False)
