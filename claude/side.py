@@ -12,17 +12,17 @@ closed it, when that Claude Code process is gone (killed, crashed: no end was wr
 feed has stood still for QUIET seconds (the mod was turned off). Ctrl+C closes it too.
 A saved change to this file or statusline.py restarts the panel in place, so open panels draw the new code.
 In Ghostty the last section shows every Claude Code session open in any Ghostty window, read from the
-terminals' titles, as a grid (SESS_GRID): a cell per session of its own animal (CRITTERS), a short title under
+terminals' titles, as a grid (SESS_GRID): a cell per session of its own Chiikawa character, a short title under
 it, and an orange line under that while it works. Under the grid, the full title of the session the mouse
 is over (mode 1003 reports the moves), else of this panel's own. A click on a cell or that title brings the
 session's window to the front, on whichever display it is. This panel's own session comes first, on
 HERE_BG: the terminal the panel split from, which the feed names, else the one session in the
 panel's own Ghostty tab, else the one whose title is this session's title.
 The 접기 button at the right of the session id folds the panel as narrow as Ghostty lets a split go (a tenth
-of it and its neighbour): a strip of the sessions' animals and short titles, each still a click to its
+of it and its neighbour): a strip of the sessions' characters and short titles, each still a click to its
 window; a click anywhere else on the strip unfolds it.
 """
-import fcntl, importlib.util, json, os, re, select, signal, struct, subprocess, sys, termios, time
+import base64, fcntl, functools, importlib.util, json, os, re, select, signal, struct, subprocess, sys, termios, time
 
 # ---------- user knobs ----------
 WIDTH = 34                # columns the split is sized to when it opens
@@ -38,10 +38,19 @@ IDLE_MARK = "\u2733"      # ✳ the mark Claude Code puts before its title while
 # the critter before each session in the 세션 list: handed out in this order as sessions show up, kept till the
 # session closes, and from the start again past the last. [] puts back Claude Code's own marks (✳, spinner)
 CRITTERS = "🐻 🐰 🐱 🐶 🐹 🐥 🐼 🐨 🦊 🐸 🐧 🐯 🦁 🐷 🐮 🐵 🐭 🦄 🦦 🦝 🦔 🐙 🐳 🦉 🐢".split()
+CHARACTER_ICONS = True    # Ghostty: draw character pictures in the same two columns; False keeps the animals
+# Main cast first, then supporting and Mermaid Island characters. Sources: assets/chiikawa/README.md.
+CHARACTERS = ("chiikawa hachiware usagi momonga kurimanju rakko shisa kani pochette labor ramen pajamas "
+              "anoko dekatsuyo ode goblin shimajiro siren hitohafutaba mermaid").split()
+# Original TV buttons use (0, 0, 90, 112) to omit their names. None draws a complete shop portrait;
+# movie rectangles select the characters above the captions, with larger faces for the tall figures.
+CHARACTER_CROPS = dict(anoko=None, dekatsuyo=None, ode=None, goblin=None,
+                      shimajiro=(64, 0, 128, 120), siren=(0, 0, 196, 180),
+                      hitohafutaba=(0, 48, 252, 192), mermaid=(0, 80, 252, 144))
 BUSY_SIGN, IDLE_SIGN = "💦", "💤"   # beside a critter: its session works / waits for you
 CRITTER_HOLD = 30         # seconds a session may be missing from Ghostty's list and still keep its critter
 HERE_BG = 23              # behind this panel's own session, first in the 세션 list (xterm-256)
-SESS_GRID = True          # the 세션 section as a grid of animals with short titles; False: a row per session
+SESS_GRID = True          # the 세션 section as a grid of characters with short titles; False: a row per session
 GRID_CELL = 10            # columns a session's cell takes in the grid; as many cells as fit make a row
 HOVER_HOLD = 10           # seconds the title under the grid stays on the session the mouse last went over
 # each section's colors (xterm-256): ACCENT for the bar beside its rows, counts, links; PILL behind its header
@@ -232,6 +241,9 @@ def give_critters(sessions):
             while place in taken: place += 1
             held[s["id"]] = place; taken.add(place)
         s["critter"] = CRITTERS[held[s["id"]] % len(CRITTERS)]
+        if CHARACTER_ICONS and CHARACTERS and os.environ.get("TERM_PROGRAM") == "ghostty":
+            character = CHARACTERS[held[s["id"]] % len(CHARACTERS)]
+            if character_image(character): s["portrait"] = character
     if {"held": held, "gone": gone} != saved:
         try:
             tmp = f"{path}.{os.getpid()}"
@@ -240,12 +252,49 @@ def give_critters(sessions):
         except Exception: pass
 
 
+@functools.cache
+def character_image(name):
+    """A bundled PNG, encoded once per process. A missing asset leaves the animal visible."""
+    if name not in CHARACTERS: return ""
+    try:
+        with open(os.path.join(HERE, "assets", "chiikawa", name + ".png"), "rb") as f: data = f.read()
+        if data[:8] == b"\x89PNG\r\n\x1a\n": return base64.b64encode(data).decode("ascii")
+    except OSError: pass
+    return ""
+
+
+def portrait_layer(portraits, uploaded):
+    """Place pictures after the text so its erase-line commands cannot erase them. Keep pixel data in
+    the terminal, clear old placements on every redraw (including folding and shorter lists), and never
+    move the text cursor or request replies. Source rectangles omit the buttons' printed names.
+    `portraits` contains only visible image positions: (zero-based line, one-based column, name).
+    Kitty graphics protocol: https://sw.kovidgoyal.net/kitty/graphics-protocol/
+    """
+    out = ["\033_Ga=d,d=a,q=2;\033\\", "\0337"]
+    for placement, (line, column, name) in enumerate(portraits, 1):
+        data = character_image(name)
+        if not data: continue
+        image_id = 530000 + CHARACTERS.index(name)
+        if image_id not in uploaded:
+            for offset in range(0, len(data), 4096):
+                chunk = data[offset:offset + 4096]
+                keys = f"a=t,f=100,i={image_id},q=2," if offset == 0 else ""
+                out.append(f"\033_G{keys}m={int(offset + 4096 < len(data))};{chunk}\033\\")
+            uploaded.add(image_id)
+        crop = CHARACTER_CROPS.get(name, (0, 0, 90, 112))
+        area = ",".join(f"{key}={value}" for key, value in zip("xywh", crop)) + "," if crop else ""
+        out.append(f"\033[{line + 1};{column}H"
+                   f"\033_Ga=p,i={image_id},p={placement},c=2,r=1,{area}C=1,q=2;\033\\")
+    out.append("\0338")
+    return "".join(out)
+
+
 def badge(s, room=99):
     """What stands before a session's title: its critter with 💦 while it works or 💤 while it waits for you;
     Claude Code's own mark (spinner orange, ✳ dim) when it has no critter or `room` columns are too few."""
     is_idle = s["mark"] == IDLE_MARK
     if s.get("critter"):
-        b = s["critter"] + (IDLE_SIGN if is_idle else BUSY_SIGN)
+        b = ("  " if s.get("portrait") else s["critter"]) + (IDLE_SIGN if is_idle else BUSY_SIGN)
         if vlen(b) <= room: return b
     return fg(C["dim"] if is_idle else C["warn"]) + s["mark"] + R
 
@@ -287,11 +336,12 @@ def short(text, width):
     return text.rstrip() + "…"
 
 
-def grid(sessions, width, room, targets, top, hover):
-    """The 세션 section as a grid, in at most `room` lines: a cell per session of its animal, a short title under it,
+def grid(sessions, width, room, targets, top, hover, portraits=None):
+    """The 세션 section as a grid, in at most `room` lines: a cell per session of its character, a short title under it,
     and an orange line under that while it works; this panel's own session first, its cell on HERE_BG. Under the
     grid, the full title of the session the mouse is over (`hover`, its terminal id), else of this panel's own.
     `top` is the panel line the grid starts at, for `targets` as in frame()."""
+    if portraits is None: portraits = []
     a, w = ACCENT["sess"], width - 3
     per = max(1, w // GRID_CELL)
     cell = w // per
@@ -300,8 +350,11 @@ def grid(sessions, width, room, targets, top, hover):
     out = []
     for cells in shown:
         lines = [[], [], []]
-        for s in cells:
-            parts = [center(s.get("critter") or badge(s), cell),
+        for j, s in enumerate(cells):
+            icon = "  " if s.get("portrait") else s.get("critter") or badge(s)
+            if s.get("portrait"):
+                portraits.append((top + len(out), 4 + j * cell + (cell - 2) // 2, s["portrait"]))
+            parts = [center(icon, cell),
                      title_look(s) + center(short(s["title"], cell - 1), cell) + R,
                      fg(C["warn"]) + center("━━" if s["mark"] != IDLE_MARK else "", cell) + R]
             for i, part in enumerate(parts): lines[i].append(lit(part, cell) if s.get("is_here") else part)
@@ -318,6 +371,7 @@ def grid(sessions, width, room, targets, top, hover):
     for i, text in enumerate(wrap(s["title"], max(1, w - vlen(mark) - 1), 2)[:max(0, room - len(out))]):
         text = f"{mark if i == 0 else ' ' * vlen(mark)} \033[1m{fg(C['title_fg'])}{text}{R}"
         targets[top + len(out)] = [(4, width, ("focus", s["id"]))]
+        if i == 0 and s.get("portrait"): portraits.append((top + len(out), 4, s["portrait"]))
         out.append(f" {fg(a)}{BAR}{R} " + (lit(text, w) if s.get("is_here") else text))
     return out
 
@@ -390,11 +444,12 @@ def more(accent, n):
     return row(accent, f"{fg(C['stat_label'])}+{n}")
 
 
-def frame(feed, width, rows, sessions=None, targets=None, hover=None):
+def frame(feed, width, rows, sessions=None, targets=None, hover=None, portraits=None):
     """The panel's lines. `sessions` (Ghostty's, from session_rows) adds the last section and the fold
     button; `hover`, the terminal id of the session the mouse is over, picks the title under the grid.
     `targets` gets what the mouse answers to per line index: [(first column, last column, action)]."""
     if targets is None: targets = {}
+    if portraits is None: portraits = []
     sid = feed.get("sessionId") or ""
     out = []
     if not sid:
@@ -472,7 +527,7 @@ def frame(feed, width, rows, sessions=None, targets=None, hover=None):
         counts = f"  {fg(C['stat_label'])}{BUSY_SIGN} {busy} · {IDLE_SIGN} {len(sessions) - busy}{R}"
         out.append(head + counts if SESS_GRID and sessions and vlen(head + counts) <= width else head)
         if SESS_GRID:
-            out += grid(sessions, width, rows - len(out), targets, len(out), hover)
+            out += grid(sessions, width, rows - len(out), targets, len(out), hover, portraits)
             return out[:rows]
         room = rows - len(out)
         shown = sessions if len(sessions) <= room else sessions[:max(0, room - 1)]
@@ -480,14 +535,16 @@ def frame(feed, width, rows, sessions=None, targets=None, hover=None):
             mark = badge(s)
             text = f"{mark} {title_look(s)}{cut(s['title'], w - vlen(mark) - 1)}"
             targets[len(out)] = [(1, width, ("focus", s["id"]))]
+            if s.get("portrait"): portraits.append((len(out), 4, s["portrait"]))
             out.append(f" {fg(a)}{BAR}{R}{lit(' ' + text, width - 2)}" if s.get("is_here") else row(a, text))
         if len(shown) < len(sessions): out.append(more(a, len(sessions) - len(shown)))
     return out[:rows]
 
 
-def strip(feed, width, rows, sessions, targets):
+def strip(feed, width, rows, sessions, targets, portraits=None):
     """The folded panel: the 펼치기 button, then each session's mark and as much of its title as fits,
     this panel's session first, behind a bar, on HERE_BG. A row is a click to that session; `targets` as in frame()."""
+    if portraits is None: portraits = []
     out = [render([(BUTTON_BG, BUTTON_FG, "› 펼치기" if width >= 10 else "›")]), f"{fg(RULE)}{'─' * width}{R}"]
     shown = sessions if len(sessions) <= rows - 2 else sessions[:max(0, rows - 3)]
     for s in shown:
@@ -495,6 +552,7 @@ def strip(feed, width, rows, sessions, targets):
         room = width - 2 - vlen(mark)
         name = f" {title_look(s)}{cut(s['title'], room)}" if room >= 2 else ""
         targets[len(out)] = [(1, width, ("focus", s["id"]))]
+        if width >= 5 and s.get("portrait"): portraits.append((len(out), 2, s["portrait"]))
         if s.get("is_here"): out.append(f"{fg(ACCENT['sess'])}{BAR}{R}{lit(mark + name, width - 1)}")
         else: out.append(f" {R}{mark}{name}{R}")
     if len(shown) < len(sessions): out.append(f"{fg(C['stat_label'])}+{min(99, len(sessions) - len(shown))}{R}")
@@ -534,7 +592,8 @@ def main():
             try: os.unlink(os.path.join(FEED_DIR, f"{key}.{ext}"))
             except Exception: pass
         set_echo(True)
-        sys.stdout.write("\033[?1006l\033[?1003l\033[?1000l\033[?1007h\033[?25h\033[?1049l"); sys.stdout.flush()
+        sys.stdout.write(("\033_Ga=d,d=A,q=2;\033\\" if in_ghostty else "")
+                         + "\033[?1006l\033[?1003l\033[?1000l\033[?1007h\033[?25h\033[?1049l"); sys.stdout.flush()
         close_split(term["id"])
         sys.exit(0)
     signal.signal(signal.SIGINT, leave); signal.signal(signal.SIGTERM, leave); signal.signal(signal.SIGHUP, leave)
@@ -547,6 +606,7 @@ def main():
     fed, fed_at, woke = None, time.time(), time.time()
     alive = os.path.join(FEED_DIR, f"{key}.alive")
     targets, pending = {}, []                                  # what the mouse answers to per line; a cut report
+    uploaded = set()                                          # character PNGs already stored in this terminal
     hover = {"id": None, "at": 0.0}                            # the session the mouse last went over in the grid, and when
     while True:
         try: open(alive, "a").close(); os.utime(alive)       # heartbeat: the mod stops feeding once this goes quiet
@@ -567,13 +627,15 @@ def main():
         if sessions is not None:
             give_critters(sessions)
             sessions = own_first(sessions, terms, feed, sl.session_title(feed.get("sessionId") or ""))
-        targets = {}
-        if folded and sessions is not None: lines = strip(feed, max(1, cols), max(1, rows), sessions, targets)
-        else: lines = frame(feed, max(10, cols), max(1, rows), sessions, targets, hovered(hover))
+        targets, portraits = {}, []
+        if folded and sessions is not None: lines = strip(feed, max(1, cols), max(1, rows), sessions, targets, portraits)
+        else: lines = frame(feed, max(10, cols), max(1, rows), sessions, targets, hovered(hover), portraits)
         text = "\033[H" + "\n".join(line + "\033[K" for line in lines) + "\033[J"
-        if text != last or redraw["force"]:
-            sys.stdout.write(text); sys.stdout.flush()
-            last, redraw["force"] = text, False
+        snapshot = (text, tuple(portraits))
+        if snapshot != last or redraw["force"]:
+            pictures = portrait_layer(portraits, uploaded) if in_ghostty else ""
+            sys.stdout.write("\033[?2026h" + text + pictures + "\033[?2026l"); sys.stdout.flush()
+            last, redraw["force"] = snapshot, False
         if feed.get("ended"):
             ended_at = ended_at or time.time()
             if time.time() - ended_at > 3: leave()
