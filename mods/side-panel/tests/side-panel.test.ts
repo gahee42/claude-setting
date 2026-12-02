@@ -28,6 +28,7 @@ function world(on: On, m: Machine) {
   const files: Record<string, string> = {}
   const splits: string[] = []
   const copied: string[] = []
+  const lookups: string[] = [] // each title-marker lookup of this session's terminal
   const clock = mock.clock(on, { now: 1_000_000 })
   mock.env(on, { HOME: '/Users/me', PATH: '/opt/homebrew/bin:/usr/bin', TERM_PROGRAM: 'ghostty', ...m.env })
   on('session.id', () => ({ value: ID }))
@@ -40,13 +41,20 @@ function world(on: On, m: Machine) {
     files[e.path] = e.text
     return { value: undefined }
   })
-  on('fs.exists', () => ({ value: false }))
+  on('fs.exists', (_, e) => ({ value: e.path in files }))
+  on('fs.remove', (_, e) => {
+    delete files[e.path]
+    return { value: undefined }
+  })
   on('process.run', (_, e) => {
     const [cmd = '', , arg = ''] = e.argv
     let out: string | null = null
     if (cmd === '/bin/sh') out = m.tty === '' ? '' : `${m.tty ?? 'ttys003'} 4242`
     else if (cmd === 'stty') out = `61 ${m.columns ?? 140}`
-    else if (arg.includes('whose name is marker')) out = m.own ?? 'T1'
+    else if (arg.includes('whose name is marker')) {
+      lookups.push(arg)
+      out = m.own ?? 'T1'
+    }
     else if (arg.includes('focused terminal')) out = m.focused ?? ''
     else if (arg.includes('split t direction left')) {
       splits.push(arg)
@@ -60,10 +68,14 @@ function world(on: On, m: Machine) {
     return { value: { isCopied: true } }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  return { files, splits, copied, clock }
+  on('session.state', (_, e) => ({ status: e.status }))
+  return { files, splits, copied, clock, lookups }
 }
 
 const lastFeed = (files: Record<string, string>) => JSON.parse(Object.values(files).at(-1) ?? '{}') as Record<string, unknown>
+
+const WAITING = '/Users/me/.claude/side/waiting/4242.json'
+const PROMPT = { status: 'waiting', waitingFor: 'permission prompt' } as const
 
 test('AppleScript text is quoted; the split goes left, waits for nothing and gives the keys back', () => {
   expect(asText('a "b" \\c')).toBe('"a \\"b\\" \\\\c"')
@@ -185,4 +197,52 @@ test('when the focused terminal is another one, /side copies the command instead
   expect(lastFeed(files)).not.toHaveProperty('sessionTermId')
   expect(copied[0]).toMatch(/^python3 "\/Users\/me\/\.claude\/side\.py" [\w-]+$/)
   expect(text).toContain('복사했어요')
+})
+
+test('while a permission prompt waits, a file names this terminal; it goes once the session works again', async ($, on) => {
+  const { files, clock } = world(on, {})
+  await $.session.start(START)
+  await clock.advance(1_500)
+
+  await $.session.state(PROMPT)
+  expect(JSON.parse(files[WAITING] ?? '{}')).toMatchObject({ termId: 'T1', pid: 4242, waitingFor: 'permission prompt' })
+
+  await $.session.state({ status: 'busy' })
+  expect(files).not.toHaveProperty(WAITING)
+})
+
+test('with no panel open, the waiting file looks up this terminal once and keeps it', { options: { autoOpen: false } }, async ($, on) => {
+  const { files, lookups } = world(on, { own: 'T7' })
+  await $.session.start(START)
+  expect(lookups).toEqual([])
+
+  await $.session.state(PROMPT)
+  expect(JSON.parse(files[WAITING] ?? '{}')).toMatchObject({ termId: 'T7' })
+  await $.session.state({ status: 'idle' })
+  expect(files).not.toHaveProperty(WAITING)
+  await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+  expect(JSON.parse(files[WAITING] ?? '{}')).toMatchObject({ termId: 'T7', waitingFor: 'input needed' })
+  expect(lookups.length).toBe(1)
+})
+
+test('a reload removes a waiting file left from before it', { options: { autoOpen: false } }, async ($, on) => {
+  const { files } = world(on, {})
+  files[WAITING] = JSON.stringify({ termId: 'T1', pid: 4242 })
+  await $.session.start(START)
+  await $.session.state({ status: 'busy' }) // queued behind the start's own check
+  expect(files).not.toHaveProperty(WAITING)
+})
+
+test('a headless run writes no waiting file: it would find the session that started it', async ($, on) => {
+  const { files } = world(on, {})
+  await $.session.start({ ...START, isInteractive: false })
+  await $.session.state(PROMPT)
+  expect(files).toEqual({})
+})
+
+test('outside Ghostty no waiting file is written', async ($, on) => {
+  const { files } = world(on, { env: { TERM_PROGRAM: 'iTerm.app' } })
+  await $.session.start(START)
+  await $.session.state(PROMPT)
+  expect(files).toEqual({})
 })

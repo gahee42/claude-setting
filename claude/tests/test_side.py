@@ -224,5 +224,78 @@ class CharacterTests(unittest.TestCase):
             self.assertEqual(side.hit(targets, column, line), ("focus", row["id"]))
 
 
+class WaitingTests(unittest.TestCase):
+    """A session that waits on you to answer (the mod's waiting file) shows ❗, not the idle 💤."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for context in (patch.object(side, "FEED_DIR", tmp.name),
+                        patch.object(side, "CHARACTER_ICONS", False),
+                        patch.object(side.sl, "session_title", return_value="세션 T0"),
+                        patch.object(side.sl, "session_outputs", return_value=([], [], []))):
+            context.start()
+            self.addCleanup(context.stop)
+        self.folder = Path(tmp.name, "waiting")
+        self.folder.mkdir()
+
+    def wait_on(self, term_id, pid):
+        path = self.folder / f"{pid}.json"
+        path.write_text(json.dumps({"termId": term_id, "pid": pid, "waitingFor": "permission prompt", "at": 1}))
+        return path
+
+    def test_only_the_named_terminal_of_a_live_process_waits(self):
+        self.wait_on("T1", os.getpid())
+        gone = self.wait_on("T2", 4_000_000)
+        (self.folder / "9.json").write_text('{"termId": "T0", "pi')   # being written
+        rows = sessions("T0", "T1", "T2")
+        with patch.object(side, "is_gone", lambda pid: pid == 4_000_000):
+            side.mark_waiting(rows)
+        self.assertEqual([s["is_waiting"] for s in rows], [False, True, False])
+        self.assertFalse(gone.exists())                       # its process ended mid-prompt: cleared
+
+    def test_no_folder_means_nothing_waits(self):
+        self.folder.rmdir()
+        rows = sessions("T0")
+        side.mark_waiting(rows)
+        self.assertFalse(rows[0]["is_waiting"])
+
+    def test_waiting_signs_in_place_of_sleep(self):
+        row = sessions("T0")[0]
+        side.give_critters([row])
+        row["is_waiting"] = True
+        self.assertEqual(side.badge(row), side.CRITTERS[0] + side.WAIT_SIGN)
+        self.assertIn(str(side.C["bad"]), side.badge(row, 3))       # no room: Claude Code's mark, in red
+        self.assertEqual(side.vlen(side.badge(row, 3)), 1)
+        self.assertNotEqual(side.title_look(row), side.fg(side.C["stat_label"]))   # not dimmed like a done one
+        self.assertIn("확인", side.under_line(row, 10))
+        self.assertEqual(side.vlen(side.under_line(row, 10)), 10)
+        row["is_waiting"] = False
+        self.assertEqual(side.badge(row), side.CRITTERS[0] + side.IDLE_SIGN)
+        self.assertNotIn("확인", side.under_line(row, 10))
+
+    def test_grid_and_counts_show_the_wait(self):
+        self.wait_on("T1", os.getpid())
+        rows = sessions("T0", "T1", "T2")
+        rows[2]["mark"] = "✻"                                   # works
+        side.give_critters(rows)
+        side.mark_waiting(rows)
+        feed = dict(sessionId="demo", at=side.time.time() * 1000)
+        lines = side.frame(feed, 34, 40, rows, {})
+        head = next(line for line in lines if "세션" in line and side.BUSY_SIGN in line)
+        plain = side.sl.ANSI.sub("", head)
+        self.assertIn(f"{side.BUSY_SIGN} 1 · {side.WAIT_SIGN} 1 · {side.IDLE_SIGN} 1", plain)
+        self.assertTrue(any("확인" in line for line in lines))
+        self.assertTrue(all(side.vlen(line) <= 34 for line in lines))
+
+    def test_counts_unchanged_when_nothing_waits(self):
+        rows = sessions("T0", "T1")
+        side.give_critters(rows)
+        side.mark_waiting(rows)
+        feed = dict(sessionId="demo", at=side.time.time() * 1000)
+        lines = side.frame(feed, 34, 40, rows, {})
+        self.assertFalse(any(side.WAIT_SIGN in line for line in lines))
+
+
 if __name__ == "__main__":
     unittest.main()
