@@ -13,7 +13,7 @@ feed has stood still for QUIET seconds (the mod was turned off). Ctrl+C closes i
 A saved change to this file or statusline.py restarts the panel in place, so open panels draw the new code.
 In Ghostty the last section lists every Claude Code session open in any Ghostty window, read from the
 terminals' titles; a click on one brings its window to the front, on whichever display it is.
-The chevron at the right of the session id folds the panel as narrow as Ghostty lets a split go (a tenth
+The 접기 button at the right of the session id folds the panel as narrow as Ghostty lets a split go (a tenth
 of it and its neighbour): a strip of the sessions' marks and short titles, each still a click to its
 window; a click anywhere else on the strip unfolds it.
 """
@@ -35,6 +35,7 @@ ACCENT = dict(art=74, pr=141, skill=179, agent=176, shell=108, sess=152)
 PILL = dict(art=24, pr=61, skill=94, agent=96, shell=65, sess=30)
 BAR = "\u258e"            # ▎ the bar beside a section's rows
 RULE = 238                # the line under the title
+BUTTON_BG, BUTTON_FG = 238, 252   # the 접기 / 펼치기 buttons
 
 FEED_DIR = os.path.expanduser("~/.claude/side")
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -43,7 +44,7 @@ spec = importlib.util.spec_from_file_location("statusline", os.path.join(HERE, "
 sl = importlib.util.module_from_spec(spec); spec.loader.exec_module(sl)
 R, C, fg, vlen, render = sl.R, sl.C, sl.fg, sl.vlen, sl.render
 ICON = dict(title=sl.I_TITLE, sid=sl.I_SID, art=sl.I_ART, pr=sl.I_PR, agent=sl.I_AGENT, shell="\uf120", skill="\uf0d0",
-            sess="\uf2d0", fold="\uf053", unfold="\uf054",
+            sess="\uf2d0",
             running="\uf110", done="\uf00c", failed="\uf00d", idle="\uf28b")
 
 
@@ -243,7 +244,7 @@ def more(accent, n):
 
 def frame(feed, width, rows, sessions=None, targets=None):
     """The panel's lines. `sessions` (Ghostty's, from session_rows) adds the last section and the fold
-    chevron. `targets` gets what a click does per line index: (first column it answers at, action)."""
+    button. `targets` gets what a click does per line index: (first column it answers at, action)."""
     if targets is None: targets = {}
     sid = feed.get("sessionId") or ""
     out = []
@@ -254,9 +255,10 @@ def frame(feed, width, rows, sessions=None, targets=None):
     for line in wrap(f"{ICON['title']} {title}" if sl.RIGHT_ICONS else title, width, 3):
         out.append(f"\033[1m{fg(C['title_fg'])}{line}{R}")
     pill = render([(C["model_bg"], C["model_fg"], (f"{ICON['sid']} " if sl.RIGHT_ICONS else "sid ") + sid[:8])])
-    if sessions is not None:                                   # clicks reach us: the fold chevron at the right
-        targets[len(out)] = (width - 2, ("fold",))
-        pill += " " * max(1, width - 1 - vlen(pill)) + f"{fg(C['stat_label'])}{ICON['fold']}{R}"
+    if sessions is not None:                                   # clicks reach us: the 접기 button at the right
+        button = render([(BUTTON_BG, BUTTON_FG, "‹ 접기")])   # plain ‹, not a font icon: shows in any font
+        targets[len(out)] = (width - vlen(button) + 1, ("fold",))
+        pill += " " * max(1, width - vlen(pill) - vlen(button)) + button
     out.append(pill)
     out.append(f"{fg(RULE)}{'─' * width}{R}")
     if feed.get("ended"):
@@ -330,10 +332,10 @@ def frame(feed, width, rows, sessions=None, targets=None):
 
 
 def strip(feed, width, rows, sessions, targets):
-    """The folded panel: the unfold chevron, then each session's mark and as much of its title as fits,
+    """The folded panel: the 펼치기 button, then each session's mark and as much of its title as fits,
     this panel's session behind a bar. A row is a click to that session; `targets` as in frame()."""
     own = sl.session_title(feed.get("sessionId") or "")
-    out = [f" {fg(C['stat_label'])}{ICON['unfold']}{R}", f"{fg(RULE)}{'─' * width}{R}"]
+    out = [render([(BUTTON_BG, BUTTON_FG, "› 펼치기" if width >= 10 else "›")]), f"{fg(RULE)}{'─' * width}{R}"]
     shown = sessions if len(sessions) <= rows - 2 else sessions[:max(0, rows - 3)]
     for s in shown:
         is_here = bool(own) and s["title"] == own
