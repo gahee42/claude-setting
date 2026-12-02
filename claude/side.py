@@ -11,8 +11,10 @@ The panel exits (and Ghostty closes the split) when the feed says the session en
 closed it, when that Claude Code process is gone (killed, crashed: no end was written), or when the
 feed has stood still for QUIET seconds (the mod was turned off). Ctrl+C closes it too.
 A saved change to this file or statusline.py restarts the panel in place, so open panels draw the new code.
+In Ghostty the last section lists every Claude Code session open in any Ghostty window, read from the
+terminals' titles; a click on one brings its window to the front, on whichever display it is.
 """
-import fcntl, importlib.util, json, os, re, signal, struct, subprocess, sys, termios, time
+import fcntl, importlib.util, json, os, re, select, signal, struct, subprocess, sys, termios, time
 
 # ---------- user knobs ----------
 WIDTH = 34                # columns the split is sized to when it opens
@@ -22,9 +24,11 @@ PR_MAX = 6                # PRs listed, newest first
 SKILL_MAX = 8             # skills listed, most recently used first
 STALE = 30                # seconds without a feed update before the panel says the session stopped answering
 QUIET = 120               # seconds without a feed update before the panel closes itself
+SESSIONS_EVERY = 2        # seconds between asking Ghostty for its terminals (the open panels share one answer)
+IDLE_MARK = "\u2733"      # ✳ the mark Claude Code puts before its title while it waits for you
 # each section's colors (xterm-256): ACCENT for the bar beside its rows, counts, links; PILL behind its header
-ACCENT = dict(art=74, pr=141, skill=179, agent=176, shell=108)
-PILL = dict(art=24, pr=61, skill=94, agent=96, shell=65)
+ACCENT = dict(art=74, pr=141, skill=179, agent=176, shell=108, sess=152)
+PILL = dict(art=24, pr=61, skill=94, agent=96, shell=65, sess=30)
 BAR = "\u258e"            # ▎ the bar beside a section's rows
 RULE = 238                # the line under the title
 
@@ -35,6 +39,7 @@ spec = importlib.util.spec_from_file_location("statusline", os.path.join(HERE, "
 sl = importlib.util.module_from_spec(spec); spec.loader.exec_module(sl)
 R, C, fg, vlen, render = sl.R, sl.C, sl.fg, sl.vlen, sl.render
 ICON = dict(title=sl.I_TITLE, sid=sl.I_SID, art=sl.I_ART, pr=sl.I_PR, agent=sl.I_AGENT, shell="\uf120", skill="\uf0d0",
+            sess="\uf2d0",
             running="\uf110", done="\uf00c", failed="\uf00d", idle="\uf28b")
 
 
@@ -91,10 +96,85 @@ def set_echo(is_on):
     except Exception: pass
 
 
-def drop_input():
-    """Discard what was typed or scrolled into the panel: nothing reads it."""
+MOUSE = re.compile(rb"\033\[<(\d+);(\d+);(\d+)([Mm])")      # a click as the terminal reports it (SGR, mode 1006)
+
+
+def clicked_rows(timeout, buf):
+    """Wait up to `timeout` seconds for input and return the rows (1 = top) where the left button was let
+    go. Keys and wheel turns are read and dropped. `buf` keeps a report cut in two between reads."""
+    fd = sys.stdin.fileno()
     try:
-        if os.isatty(sys.stdin.fileno()): termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+        if not os.isatty(fd): time.sleep(timeout); return []
+        if not select.select([fd], [], [], timeout)[0]: return []
+        data = buf.pop() + os.read(fd, 4096) if buf else os.read(fd, 4096)
+    except Exception:
+        time.sleep(timeout); return []
+    rows, end = [], 0
+    for m in MOUSE.finditer(data):
+        button, row, end = int(m.group(1)), int(m.group(3)), m.end()
+        if m.group(4) == b"m" and button & 0xE3 == 0: rows.append(row)   # left button let go, not a wheel or a drag
+    rest = data[end:]
+    at = rest.rfind(b"\033")
+    if at >= 0 and len(rest) - at < 32: buf.append(rest[at:])
+    return rows
+
+
+# Every Ghostty terminal: window id, terminal id, title. Unit separators, so a title can hold anything else.
+LIST_SCRIPT = "\n".join([
+    "set sep to character id 31",
+    'set out to ""',
+    'tell application "Ghostty"',
+    "  repeat with w in every window",
+    "    set wid to id of w",
+    "    repeat with t in every terminal of w",
+    "      set out to out & wid & sep & (id of t) & sep & (name of t) & linefeed",
+    "    end repeat",
+    "  end repeat",
+    "end tell",
+    "return out",
+])
+
+
+def ghostty_terms():
+    """[(window id, terminal id, title)] of every Ghostty terminal; [] outside Ghostty. Asked at most every
+    SESSIONS_EVERY seconds: the open panels share one answer in FEED_DIR."""
+    if os.environ.get("TERM_PROGRAM") != "ghostty": return []   # asking Ghostty would launch it
+    path = os.path.join(FEED_DIR, "ghostty-terms.txt")
+    text = None
+    try:
+        if time.time() - os.stat(path).st_mtime < SESSIONS_EVERY:
+            with open(path, encoding="utf-8") as f: text = f.read()
+    except Exception: pass
+    if text is None:
+        try:
+            ran = subprocess.run(["osascript", "-e", LIST_SCRIPT], capture_output=True, text=True, timeout=5)
+            text = ran.stdout if ran.returncode == 0 else ""
+        except Exception: text = ""
+        try:
+            tmp = f"{path}.{os.getpid()}"
+            with open(tmp, "w", encoding="utf-8") as f: f.write(text)
+            os.replace(tmp, path)
+        except Exception: pass
+    return [tuple(p) for p in (line.split("\x1f") for line in text.splitlines()) if len(p) == 3]
+
+
+def session_rows(terms):
+    """The Claude Code sessions among Ghostty's terminals: a title that opens with a mark (✳ waiting for
+    you, a spinner while it works) and a space. Grouped by window, each window's in Ghostty's order."""
+    out = []
+    for window, term_id, title in terms:
+        if len(title) < 3 or title[1] != " " or title[0].isalnum() or title[0] in "~/.": continue
+        out.append(dict(window=window, id=term_id, mark=title[0], title=title[2:].strip()))
+    return sorted(out, key=lambda s: s["window"])             # stable: a window's own order is kept
+
+
+def focus_terminal(term_id):
+    """Bring the Ghostty window holding `term_id` to the front, on whichever display it is, that split focused."""
+    if not re.fullmatch(r"[\w-]+", term_id or ""): return
+    script = f'tell application "Ghostty"\nactivate\nfocus terminal id "{term_id}"\nend tell'
+    try:
+        subprocess.Popen(["osascript", "-e", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
     except Exception: pass
 
 
@@ -156,12 +236,16 @@ def more(accent, n):
     return row(accent, f"{fg(C['stat_label'])}+{n}")
 
 
-def frame(feed, width, rows):
+def frame(feed, width, rows, sessions=None, targets=None):
+    """The panel's lines. `sessions` (Ghostty's, from session_rows) adds the last section; each of its
+    rows' line index goes into `targets` with the terminal a click on it focuses."""
+    if targets is None: targets = {}
     sid = feed.get("sessionId") or ""
     out = []
     if not sid:
         return [f"{fg(C['dim'])}세션 정보를 기다리는 중…{R}"]
-    title = sl.session_title(sid) or "(제목 아직 없음)"
+    own = sl.session_title(sid)                                # kept: `title` is reused below
+    title = own or "(제목 아직 없음)"
     for line in wrap(f"{ICON['title']} {title}" if sl.RIGHT_ICONS else title, width, 3):
         out.append(f"\033[1m{fg(C['title_fg'])}{line}{R}")
     out.append(render([(C["model_bg"], C["model_fg"], (f"{ICON['sid']} " if sl.RIGHT_ICONS else "sid ") + sid[:8])]))
@@ -219,6 +303,20 @@ def frame(feed, width, rows):
         text = cut(t.get("label") or "", w - 2)
         out.append(row(a, f"{fg(C['warn'] if on else C['ok'])}{ICON['running'] if on else ICON['done']}{R} "
                           f"{fg(C['stat_fg'] if on else C['stat_label'])}{text}"))
+
+    if sessions is not None:
+        out.append("")
+        a = ACCENT["sess"]
+        out.append(header("sess", "세션", len(sessions), bool(sessions)))
+        room = rows - len(out)
+        shown = sessions if len(sessions) <= room else sessions[:max(0, room - 1)]
+        for s in shown:
+            is_here = bool(own) and s["title"] == own          # this panel's own session
+            mark = fg(C["dim"] if s["mark"] == IDLE_MARK else C["warn"]) + s["mark"] + R
+            look = f"\033[1m{fg(C['title_fg'])}" if is_here else fg(C["stat_fg"])
+            targets[len(out)] = s["id"]
+            out.append(row(a, f"{mark} {look}{cut(s['title'], w - 2)}"))
+        if len(shown) < len(sessions): out.append(more(a, len(sessions) - len(shown)))
     return out[:rows]
 
 
@@ -241,8 +339,10 @@ def main():
     if len(sys.argv) < 2 or not re.fullmatch(r"[\w-]+", sys.argv[1]):
         sys.stdout.write("usage: side.py <key>   (the side-panel mod's /side starts it)\n"); return 2
     key = sys.argv[1]
-    # title, alternate screen, no cursor, and the wheel no longer turned into arrow keys there (mode 1007)
-    sys.stdout.write("\033]2;side\007\033[?1049h\033[?25l\033[?1007l")
+    in_ghostty = os.environ.get("TERM_PROGRAM") == "ghostty"
+    # title, alternate screen, no cursor, the wheel no longer turned into arrow keys there (mode 1007),
+    # and in Ghostty clicks reported to us (1000, as SGR 1006) for the session list
+    sys.stdout.write("\033]2;side\007\033[?1049h\033[?25l\033[?1007l" + ("\033[?1000h\033[?1006h" if in_ghostty else ""))
     sys.stdout.flush()
     set_echo(False)
 
@@ -253,7 +353,7 @@ def main():
             try: os.unlink(os.path.join(FEED_DIR, f"{key}.{ext}"))
             except Exception: pass
         set_echo(True)
-        sys.stdout.write("\033[?1007h\033[?25h\033[?1049l"); sys.stdout.flush()
+        sys.stdout.write("\033[?1006l\033[?1000l\033[?1007h\033[?25h\033[?1049l"); sys.stdout.flush()
         close_split(term["id"])
         sys.exit(0)
     signal.signal(signal.SIGINT, leave); signal.signal(signal.SIGTERM, leave); signal.signal(signal.SIGHUP, leave)
@@ -264,6 +364,7 @@ def main():
     stamp = code_stamp()
     fed, fed_at, woke = None, time.time(), time.time()
     alive = os.path.join(FEED_DIR, f"{key}.alive")
+    targets, pending = {}, []                                  # line index -> terminal a click there focuses; a cut report
     while True:
         try: open(alive, "a").close(); os.utime(alive)       # heartbeat: the mod stops feeding once this goes quiet
         except Exception: pass
@@ -277,9 +378,10 @@ def main():
         if now - fed_at > QUIET: leave()
         if not fitted and feed.get("termId"):
             fit_width(feed["termId"]); fitted = True
-        drop_input()
         cols, rows, _ = term_size()
-        lines = frame(feed, max(10, cols), max(1, rows))
+        sessions = session_rows(ghostty_terms()) if in_ghostty else None
+        targets = {}
+        lines = frame(feed, max(10, cols), max(1, rows), sessions, targets)
         text = "\033[H" + "\n".join(line + "\033[K" for line in lines) + "\033[J"
         if text != last or redraw["force"]:
             sys.stdout.write(text); sys.stdout.flush()
@@ -292,7 +394,10 @@ def main():
             if compiles():
                 sys.stdout.flush()
                 os.execv(sys.executable, [sys.executable, os.path.realpath(__file__), key] + (["--fitted"] if fitted else []))
-        time.sleep(TICK)
+        until = time.time() + TICK                             # till the next redraw, answer clicks as they come
+        while (wait := until - time.time()) > 0:
+            for y in clicked_rows(wait, pending):
+                focus_terminal(targets.get(y - 1))
 
 
 if __name__ == "__main__":
