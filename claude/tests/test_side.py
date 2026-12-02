@@ -63,7 +63,7 @@ class CharacterTests(unittest.TestCase):
                 data = base64.b64decode(side.character_image(name))
                 self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
                 width, height = struct.unpack(">II", data[16:24])
-                crop = side.CHARACTER_CROPS.get(name, (0, 0, 90, 112))
+                crop = side.CHARACTER_CROPS.get(name)
                 if crop:
                     x, y, w, h = crop
                     self.assertGreater(w, 0)
@@ -119,7 +119,7 @@ class CharacterTests(unittest.TestCase):
         self.assertTrue(all(len(chunk) <= 4096 for chunk in data))
         self.assertEqual(base64.b64decode("".join(data)), Path(side.HERE, "assets/chiikawa/chiikawa.png").read_bytes())
         self.assertIn("\033[6;4H", output)
-        self.assertIn("c=2,r=1,x=0,y=0,w=90,h=112,C=1,q=2", output)
+        self.assertIn("c=2,r=1,C=1,q=2", output)
         self.assertTrue(output.endswith("\0338"))
         second = side.portrait_layer(portraits, uploaded)
         self.assertNotIn("a=t", second)
