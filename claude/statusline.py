@@ -311,6 +311,8 @@ def git_flags(g, ok, warn, bad, muted):
 # Artifact at <url> (…", "Created a new Artifact at <url> (…", or "<artifact-deleted url=…>". The
 # title is the call's `title`, else the published page's <title> (or a .md's first heading), else
 # the file's name. The call and its answer can land in different ticks, so the calls wait in `calls`.
+# The claude-artifacts MCP server's publish_files, publish_version, edit_version and create_from_type
+# publish too: they answer with a JSON object holding the artifact's `url` and `title`, then prose.
 #
 # Skills: a Skill tool call names its skill (a skill that runs in a subagent too); a skill the
 # person ran as /name leaves a meta message "Base directory for this skill: <path>" with no
@@ -318,6 +320,15 @@ def git_flags(g, ok, warn, bad, muted):
 _ART_URL = r"https://claude\.ai/(?:code/)?artifact/[\w-]+"
 _ART_DONE = re.compile(r"^(?:Published (?P<file>\S+) at|Updated the Artifact at|Created a new Artifact at) (?P<url>" + _ART_URL + ")")
 _ART_GONE = re.compile(r'<artifact-deleted url="(' + _ART_URL + ')"')
+_ART_MCP = re.compile(r"^mcp__[\w-]*artifacts__(?:publish_files|publish_version|edit_version|create_from_type)$")
+
+def _mcp_art(text):
+    """(url, title) from a claude-artifacts publish answer, or None."""
+    try: v, _ = json.JSONDecoder().raw_decode(text.lstrip())
+    except Exception: return None
+    url = v.get("url") if isinstance(v, dict) else None
+    if not isinstance(url, str) or not re.fullmatch(_ART_URL, url): return None
+    return url, str(v.get("title") or "").strip()
 
 def _page_title(path):
     try:
@@ -358,7 +369,7 @@ def _result_text(c):
 def session_outputs(session_id, transcript):
     """([[url, number]] PRs, [[url, title]] artifacts, [[name, uses]] skills) this session made or used, most recent last."""
     if not session_id or not transcript: return [], [], []
-    c = _cache_read("outscan2", session_id)
+    c = _cache_read("outscan3", session_id)
     st = c[1] if c else {}
     offs = dict(st.get("offsets") or {})
     prs, arts = [list(p) for p in st.get("prs") or []], [list(a) for a in st.get("arts") or []]
@@ -394,7 +405,7 @@ def session_outputs(session_id, transcript):
                 text = content if isinstance(content, str) else " ".join(x.get("text", "") for x in content or [] if isinstance(x, dict))
                 m = re.match(r"Base directory for this skill: (\S+)", text)
                 if m: skills = _used(skills, _skill_name(m.group(1)))
-            elif b'"name":"Artifact"' in line or b'"name":"Skill"' in line or b"claude.ai/" in line and b'"tool_result"' in line:
+            elif b'"name":"Artifact"' in line or b'"name":"Skill"' in line or b'artifacts__' in line or b"claude.ai/" in line and b'"tool_result"' in line:
                 try: content = json.loads(line)["message"]["content"]
                 except Exception: continue
                 for part in content if isinstance(content, list) else []:
@@ -406,8 +417,18 @@ def session_outputs(session_id, transcript):
                         inp = part.get("input") or {}
                         if inp.get("action", "publish") == "publish" and not inp.get("asset"):
                             calls[part.get("id")] = {k: inp[k] for k in ("title", "file_path") if inp.get(k)}
+                    elif part.get("type") == "tool_use" and _ART_MCP.search(str(part.get("name") or "")):
+                        inp = part.get("input") or {}
+                        calls[part.get("id")] = {"mcp": 1, **({"title": inp["title"]} if inp.get("title") else {})}
                     elif part.get("type") == "tool_result" and part.get("tool_use_id") in calls:
                         call, text = calls.pop(part["tool_use_id"]), _result_text(part)
+                        if call.get("mcp"):
+                            hit = None if part.get("is_error") else _mcp_art(text)
+                            if not hit: continue
+                            url, title = hit
+                            old = next((a[1] for a in arts if a[0] == url), "")
+                            arts = [a for a in arts if a[0] != url] + [[url, title or str(call.get("title") or "").strip() or old or "artifact"]]
+                            continue
                         gone = _ART_GONE.search(text)
                         if gone:
                             arts = [a for a in arts if a[0] != gone.group(1)]
@@ -418,7 +439,7 @@ def session_outputs(session_id, transcript):
                         arts = [a for a in arts if a[0] != m.group("url")] + [[m.group("url"), _art_title(call, m.group("file"), old)]]
         if end:
             offs[path] = off + end; changed = True
-    if changed: _cache_put("outscan2", session_id, {"offsets": offs, "prs": prs, "arts": arts, "calls": calls, "skills": skills})
+    if changed: _cache_put("outscan3", session_id, {"offsets": offs, "prs": prs, "arts": arts, "calls": calls, "skills": skills})
     return prs, arts, skills
 
 def pr_status(url):
