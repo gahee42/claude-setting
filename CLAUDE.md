@@ -36,9 +36,19 @@
 - 제목은 `[종류] 무엇 — 왜`. 종류는 `Feat` · `Fix` · `Docs` · `Chore` · `Test` · `Refactor`.
   - 예: `[Fix] session-id 가 UUID 대신 세션 이름을 띄운다 — UUID 로는 메시지가 안 간다`
 - 본문은 `.github/pull_request_template.md` 의 칸을 채운다. 해당 없는 칸은 "없음".
-- push · PR · merge 는 Lucy 가 말한 뒤에 한다. "ㄱㄱ" 한 번이면 그 변경의 push → PR → merge → 이 노트북 설치까지 한다.
+- 반영(push → PR → merge)은 변경 종류로 정한다.
+
+  | 종류 | 반영 |
+  |---|---|
+  | 버그 고침: Lucy 가 말했든 Claude 가 찾았든 | 검증을 통과하면 묻지 않고 PR 을 만들어 merge 까지 한다 |
+  | 기능 추가: Lucy 가 요청한 새 기능. 있던 동작은 그대로 둔다 | 위와 같다 |
+  | 기능 변경: 있던 동작 · 모양 · 기본값 · 명령을 바꾸거나 없앤다 | 무엇이 어떻게 바뀌는지 먼저 Lucy 에게 확인받는다 |
+
+- 헷갈리면 기능 변경으로 친다.
+- 검증에서 이번 변경이 만든 실패가 남으면 merge 하지 않고 Lucy 에게 알린다.
 - merge 는 merge commit 으로 하고, 브랜치는 merge 뒤 지운다.
-- merge 뒤 이 노트북에 반영이 필요하면 `./install.sh` 를 돌리고 결과를 보고한다.
+- merge 뒤 보고: PR 링크, 확인한 것, 확인 못 한 것, 이 노트북에 반영하는 명령.
+- 이 노트북 반영은 원래 레포 폴더에서 `git pull --ff-only` 다. 링크나 mod 목록이 바뀌었으면 `./install.sh` 도 돌린다. worktree 세션은 원래 레포 폴더에 git 을 쓰지 못하니, Lucy 가 일반 터미널에서 치게 안내한다.
 
 ## 검증
 
