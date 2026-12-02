@@ -33,12 +33,12 @@ class CharacterTests(unittest.TestCase):
         side.character_image.cache_clear()
         self.addCleanup(side.character_image.cache_clear)
 
-    def test_order_wraps_after_official_cast_and_survives_reordering(self):
+    def test_preference_order_wraps_after_twenty_and_survives_reordering(self):
         rows = sessions(*(f"T{i}" for i in range(23)))
         side.give_critters(rows)
-        expected = ["chiikawa", "hachiware", "usagi", "momonga", "kurimanju", "rakko", "shisa",
-                    "kani", "pochette", "labor", "ramen", "pajamas", "anoko", "dekatsuyo", "ode", "goblin",
-                    "shimajiro", "siren", "hitohafutaba", "mermaid", "chiikawa", "hachiware", "usagi"]
+        expected = ["chiikawa", "hachiware", "usagi", "rakko", "shisa", "momonga", "kani", "kurimanju",
+                    "pajamas", "anoko", "dekatsuyo", "goblin", "pochette", "labor", "ramen", "hitohafutaba",
+                    "siren", "mermaid", "shimajiro", "ode", "chiikawa", "hachiware", "usagi"]
         self.assertEqual([s["portrait"] for s in rows], expected)
         again = sessions(*(s["id"] for s in reversed(rows)))
         side.give_critters(again)
@@ -50,11 +50,13 @@ class CharacterTests(unittest.TestCase):
         side.give_critters(rows)
         self.assertEqual([s["portrait"] for s in rows], ["usagi", "chiikawa"])
 
-    def test_kani_keeps_slot_and_former_repeats_get_extra_characters(self):
-        Path(side.FEED_DIR, "critters.json").write_text(json.dumps({"held": {"kani-session": 7, "extra": 12}, "gone": {}}))
-        rows = sessions("extra", "kani-session")
+    def test_saved_slots_follow_the_updated_preference_order(self):
+        held = {"T6": 6, "T7": 7, "T15": 15, "T19": 19}
+        Path(side.FEED_DIR, "critters.json").write_text(json.dumps({"held": held, "gone": {}}))
+        rows = sessions("T6", "T7", "T15", "T19")
         side.give_critters(rows)
-        self.assertEqual([s["portrait"] for s in rows], ["anoko", "kani"])
+        self.assertEqual([s["portrait"] for s in rows], ["kani", "kurimanju", "hitohafutaba", "ode"])
+        self.assertEqual(json.loads(Path(side.FEED_DIR, "critters.json").read_text())["held"], held)
 
     def test_every_character_has_a_png_and_a_crop_inside_the_image(self):
         self.assertEqual(len(side.CHARACTERS), len(set(side.CHARACTERS)))
