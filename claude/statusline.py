@@ -219,7 +219,8 @@ def git_info(cwd):
 
 def _git_info_raw(cwd):
     try:
-        out = subprocess.run(["git", "-C", cwd, "status", "--porcelain=v1", "-b"], capture_output=True, text=True, timeout=1.0)
+        # --no-optional-locks: 백그라운드 폴링이 index.lock 을 잡지 않게 한다. 1초 타임아웃에 SIGKILL 당해도 lock 이 안 남는다.
+        out = subprocess.run(["git", "-C", cwd, "--no-optional-locks", "status", "--porcelain=v1", "-b"], capture_output=True, text=True, timeout=1.0)
         if out.returncode != 0: return None
     except Exception: return None
     lines = out.stdout.splitlines()
