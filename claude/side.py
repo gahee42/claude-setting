@@ -13,7 +13,8 @@ feed has stood still for QUIET seconds (the mod was turned off). Ctrl+C closes i
 A saved change to this file or statusline.py restarts the panel in place, so open panels draw the new code.
 In Ghostty the last section shows every Claude Code session open in any Ghostty window, read from the
 terminals' titles, as a grid (SESS_GRID): a cell per session of its own Chiikawa character, a short title under
-it, and an orange line under that while it works. Under the grid, the full title of the session the mouse
+it, and an orange line under that while it works, or a red "❗확인" while it waits on you to answer (a
+permission prompt, a question: the mod writes FEED_DIR/waiting/<pid>.json then). Under the grid, the full title of the session the mouse
 is over (mode 1003 reports the moves), else of this panel's own. A click on a cell or that title brings the
 session's window to the front, on whichever display it is. This panel's own session comes first, on
 HERE_BG: the terminal the panel split from, which the feed names, else the one session in the
@@ -52,7 +53,8 @@ CHARACTER_CROPS = dict(chiikawa=(16, 16, 144, 144), hachiware=(17, 17, 141, 141)
                       ode=(16, 17, 143, 143), goblin=(6, 8, 159, 159),
                       shimajiro=(62, 0, 126, 104), siren=(0, 0, 190, 136),
                       hitohafutaba=(0, 56, 252, 132), mermaid=(0, 84, 252, 100))
-BUSY_SIGN, IDLE_SIGN = "💦", "💤"   # beside a critter: its session works / waits for you
+BUSY_SIGN, IDLE_SIGN = "💦", "💤"   # beside a critter: its session works / is done and waits for your next message
+WAIT_SIGN = "❗"           # beside a critter: its session stopped mid-task till you answer (a permission prompt, a question)
 CRITTER_HOLD = 30         # seconds a session may be missing from Ghostty's list and still keep its critter
 HERE_BG = 23              # behind this panel's own session, first in the 세션 list (xterm-256)
 SESS_GRID = True          # the 세션 section as a grid of characters with short titles; False: a row per session
@@ -294,21 +296,53 @@ def portrait_layer(portraits, uploaded):
     return "".join(out)
 
 
+def mark_waiting(sessions):
+    """Set "is_waiting" on each session that waits on you to answer: the mod writes FEED_DIR/waiting/<pid>.json,
+    naming the session's Ghostty terminal, while its session waits, and removes it after. A file whose Claude
+    Code process is gone (killed mid-prompt) is removed here; one being written, or unreadable, is skipped."""
+    folder, waiting = os.path.join(FEED_DIR, "waiting"), set()
+    try: names = os.listdir(folder)
+    except OSError: names = []
+    for name in names:
+        if not name.endswith(".json"): continue
+        path = os.path.join(folder, name)
+        try:
+            with open(path, encoding="utf-8") as f: mark = json.load(f)
+        except Exception: continue
+        pid = mark.get("pid") if isinstance(mark, dict) else None
+        if not isinstance(pid, int) or pid <= 1: continue
+        if is_gone(pid):
+            try: os.unlink(path)
+            except OSError: pass
+            continue
+        waiting.add(mark.get("termId"))
+    for s in sessions: s["is_waiting"] = s["id"] in waiting
+
+
 def badge(s, room=99):
-    """What stands before a session's title: its critter with 💦 while it works or 💤 while it waits for you;
-    Claude Code's own mark (spinner orange, ✳ dim) when it has no critter or `room` columns are too few."""
+    """What stands before a session's title: its critter with 💦 while it works, ❗ while it waits on you to answer,
+    💤 while it is done; Claude Code's own mark (spinner orange, ✳ dim, red while it waits on you) when it has
+    no critter or `room` columns are too few."""
     is_idle = s["mark"] == IDLE_MARK
     if s.get("critter"):
-        b = ("  " if s.get("portrait") else s["critter"]) + (IDLE_SIGN if is_idle else BUSY_SIGN)
+        sign = WAIT_SIGN if s.get("is_waiting") else IDLE_SIGN if is_idle else BUSY_SIGN
+        b = ("  " if s.get("portrait") else s["critter"]) + sign
         if vlen(b) <= room: return b
-    return fg(C["dim"] if is_idle else C["warn"]) + s["mark"] + R
+    return fg(C["bad"] if s.get("is_waiting") else C["dim"] if is_idle else C["warn"]) + s["mark"] + R
 
 
 def title_look(s):
-    """A session title's style: bold for this panel's own session. Beside a critter, a waiting session's title
-    is dimmer, since 💤 and 💦 do not tell apart by color the way the orange spinner did."""
+    """A session title's style: bold for this panel's own session. Beside a critter, a done session's title
+    is dimmer, since 💤 and 💦 do not tell apart by color the way the orange spinner did; one that waits on you is not."""
     if s.get("is_here"): return f"\033[1m{fg(C['title_fg'])}"
-    return fg(C["stat_label"] if s.get("critter") and s["mark"] == IDLE_MARK else C["stat_fg"])
+    is_done = s["mark"] == IDLE_MARK and not s.get("is_waiting")
+    return fg(C["stat_label"] if s.get("critter") and is_done else C["stat_fg"])
+
+
+def under_line(s, cell):
+    """The line under a session's short title in the grid: red ❗확인 while it waits on you, orange ━━ while it works."""
+    if s.get("is_waiting"): return fg(C["bad"]) + center(short(WAIT_SIGN + "확인", cell), cell) + R
+    return fg(C["warn"]) + center("━━" if s["mark"] != IDLE_MARK else "", cell) + R
 
 
 def lit(text, width):
@@ -343,7 +377,7 @@ def short(text, width):
 
 def grid(sessions, width, room, targets, top, hover, portraits=None):
     """The 세션 section as a grid, in at most `room` lines: a cell per session of its character, a short title under it,
-    and an orange line under that while it works; this panel's own session first, its cell on HERE_BG. Under the
+    and an orange line under that while it works (under_line); this panel's own session first, its cell on HERE_BG. Under the
     grid, the full title of the session the mouse is over (`hover`, its terminal id), else of this panel's own.
     `top` is the panel line the grid starts at, for `targets` as in frame()."""
     if portraits is None: portraits = []
@@ -361,7 +395,7 @@ def grid(sessions, width, room, targets, top, hover, portraits=None):
                 portraits.append((top + len(out), 4 + j * cell + (cell - 2) // 2, s["portrait"]))
             parts = [center(icon, cell),
                      title_look(s) + center(short(s["title"], cell - 1), cell) + R,
-                     fg(C["warn"]) + center("━━" if s["mark"] != IDLE_MARK else "", cell) + R]
+                     under_line(s, cell)]
             for i, part in enumerate(parts): lines[i].append(lit(part, cell) if s.get("is_here") else part)
         for parts in lines:
             targets[top + len(out)] = [(4 + j * cell, 3 + (j + 1) * cell, ("focus", s["id"])) for j, s in enumerate(cells)]
@@ -528,8 +562,10 @@ def frame(feed, width, rows, sessions=None, targets=None, hover=None, portraits=
         out.append("")
         a = ACCENT["sess"]
         head = header("sess", "세션", len(sessions), bool(sessions))
-        busy = sum(s["mark"] != IDLE_MARK for s in sessions)
-        counts = f"  {fg(C['stat_label'])}{BUSY_SIGN} {busy} · {IDLE_SIGN} {len(sessions) - busy}{R}"
+        waiting = sum(bool(s.get("is_waiting")) for s in sessions)
+        busy = sum(s["mark"] != IDLE_MARK and not s.get("is_waiting") for s in sessions)
+        asks = f" · {fg(C['bad'])}{WAIT_SIGN} {waiting}{fg(C['stat_label'])}" if waiting else ""
+        counts = f"  {fg(C['stat_label'])}{BUSY_SIGN} {busy}{asks} · {IDLE_SIGN} {len(sessions) - busy - waiting}{R}"
         out.append(head + counts if SESS_GRID and sessions and vlen(head + counts) <= width else head)
         if SESS_GRID:
             out += grid(sessions, width, rows - len(out), targets, len(out), hover, portraits)
@@ -631,6 +667,7 @@ def main():
         sessions = session_rows(terms) if in_ghostty else None
         if sessions is not None:
             give_critters(sessions)
+            mark_waiting(sessions)
             sessions = own_first(sessions, terms, feed, sl.session_title(feed.get("sessionId") or ""))
         targets, portraits = {}, []
         if folded and sessions is not None: lines = strip(feed, max(1, cols), max(1, rows), sessions, targets, portraits)
