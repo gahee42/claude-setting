@@ -480,5 +480,41 @@ class RepoTests(unittest.TestCase):
         self.assertIn("+2", plain[-1])
 
 
+class PrClickTests(unittest.TestCase):
+    """A click on a PR's row opens the PR in the browser."""
+
+    def setUp(self):
+        self.prs = [[f"https://github.com/o/r/pull/{n}", n] for n in range(1, 9)]   # oldest first, as the reader gives
+        for context in (patch.object(side.sl, "session_title", return_value="세션 T0"),
+                        patch.object(side.sl, "session_outputs", return_value=(self.prs, [], [])),
+                        patch.object(side.sl, "pr_status", return_value={})):
+            context.start()
+            self.addCleanup(context.stop)
+
+    def test_each_shown_pr_row_opens_its_pr_newest_first(self):
+        targets = {}
+        lines = side.frame(dict(sessionId="demo", at=side.time.time() * 1000), 34, 40, None, targets)
+        plain = [side.sl.ANSI.sub("", line) for line in lines]
+        opens = {line: action[1] for line, cells in targets.items() for _, _, action in cells if action[0] == "open"}
+        self.assertEqual(len(opens), side.PR_MAX)
+        for line, url in opens.items():
+            self.assertIn("#" + url.rsplit("/", 1)[1], plain[line])
+            for column in (1, 5, 34):                          # the bar, the number, the row's far end
+                self.assertEqual(side.hit(targets, column, line), ("open", url))
+        self.assertEqual([opens[k] for k in sorted(opens)], [p[0] for p in reversed(self.prs)][:side.PR_MAX])
+        more = max(opens) + 1                                  # the +N row under them goes nowhere
+        self.assertIn("+2", plain[more])
+        self.assertIsNone(side.hit(targets, 5, more))
+
+    def test_open_url_hands_only_https_addresses_to_open(self):
+        with patch.object(side.subprocess, "Popen") as popen:
+            side.open_url("https://github.com/o/r/pull/7")
+            self.assertEqual(popen.call_args.args[0], ["open", "https://github.com/o/r/pull/7"])
+            popen.reset_mock()
+            for bad in ("", None, "file:///etc/passwd", "-a Calculator", "http://x/y", "https://x y", "https://x\"y"):
+                side.open_url(bad)
+            popen.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

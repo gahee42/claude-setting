@@ -25,6 +25,7 @@ the repository it belongs to. This panel's own session's repository comes first,
 The 접기 button at the right of the session id folds the panel as narrow as Ghostty lets a split go (a tenth
 of it and its neighbour): a strip of the sessions' characters and short titles, each still a click to its
 window; a click anywhere else on the strip unfolds it.
+In Ghostty a plain click on a PR's row opens the PR in the browser (clicks come to the panel there).
 """
 import base64, fcntl, functools, importlib.util, itertools, json, os, re, select, signal, struct, subprocess, sys, termios, time
 
@@ -538,6 +539,16 @@ def focus_terminal(term_id):
     except Exception: pass
 
 
+def open_url(url):
+    """Open `url` in the default browser (macOS `open`), which comes to the front. Only an https address:
+    nothing else gets handed to `open`."""
+    if not re.fullmatch(r"https://[^\s\"'\\]+", url or ""): return
+    try:
+        subprocess.Popen(["open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except Exception: pass
+
+
 def is_gone(pid):
     """Whether the Claude Code process `pid` has ended. Unknown (no pid) is not gone."""
     if not isinstance(pid, int) or pid <= 1: return False
@@ -637,6 +648,7 @@ def frame(feed, width, rows, sessions=None, targets=None, hover=None, portraits=
     a = ACCENT["pr"]
     out.append(header("pr", "PR", len(prs), bool(prs)))
     for url, num in list(reversed(prs))[:PR_MAX]:
+        targets[len(out)] = [(1, width, ("open", url))]      # a click on the row opens the PR in the browser
         out.append(row(a, sl.pr_badge(url, num)))
     if len(prs) > PR_MAX: out.append(more(a, len(prs) - PR_MAX))
     out.append("")
@@ -742,7 +754,7 @@ def main():
     key = sys.argv[1]
     in_ghostty = os.environ.get("TERM_PROGRAM") == "ghostty"
     # title, alternate screen, no cursor, the wheel no longer turned into arrow keys there (mode 1007),
-    # and in Ghostty clicks and moves reported to us (1000, 1003, as SGR 1006) for the session grid
+    # and in Ghostty clicks and moves reported to us (1000, 1003, as SGR 1006) for the session grid and PR rows
     sys.stdout.write("\033]2;side\007\033[?1049h\033[?25l\033[?1007l" + ("\033[?1000h\033[?1003h\033[?1006h" if in_ghostty else ""))
     sys.stdout.flush()
     set_echo(False)
@@ -820,6 +832,7 @@ def main():
                 action = action or (("unfold",) if folded else None)
                 if not action: continue
                 if action[0] == "focus": focus_terminal(action[1])
+                elif action[0] == "open": open_url(action[1])
                 elif action[0] in ("fold", "unfold"):           # a click on the strip, but on a mark, unfolds it
                     folded = action[0] == "fold"
                     fit_width(term["id"], FOLDED if folded else WIDTH)
