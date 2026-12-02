@@ -119,7 +119,7 @@ class CharacterTests(unittest.TestCase):
         self.assertTrue(all(len(chunk) <= 4096 for chunk in data))
         self.assertEqual(base64.b64decode("".join(data)), Path(side.HERE, "assets/chiikawa/chiikawa.png").read_bytes())
         self.assertIn("\033[6;4H", output)
-        self.assertIn("c=2,r=1,C=1,q=2", output)
+        self.assertIn("c=2,r=1,x=16,y=16,w=144,h=144,C=1,q=2", output)
         self.assertTrue(output.endswith("\0338"))
         second = side.portrait_layer(portraits, uploaded)
         self.assertNotIn("a=t", second)
@@ -145,11 +145,13 @@ class CharacterTests(unittest.TestCase):
     def test_extra_portraits_use_their_own_source_area(self):
         rows = sessions(*(f"T{i}" for i in range(len(side.CHARACTERS))))
         side.give_critters(rows)
-        for name, expected_area in [("anoko", "c=2,r=1,C=1"),
-                                    ("siren", "x=0,y=0,w=196,h=180"),
-                                    ("shimajiro", "x=64,y=0,w=128,h=120"),
-                                    ("hitohafutaba", "x=0,y=48,w=252,h=192"),
-                                    ("mermaid", "x=0,y=80,w=252,h=144")]:
+        for name, expected_area in [("pochette", "c=2,r=1,C=1"),
+                                    ("usagi", "x=7,y=7,w=161,h=161"),
+                                    ("anoko", "x=8,y=8,w=159,h=159"),
+                                    ("siren", "x=0,y=0,w=190,h=136"),
+                                    ("shimajiro", "x=62,y=0,w=126,h=104"),
+                                    ("hitohafutaba", "x=0,y=56,w=252,h=132"),
+                                    ("mermaid", "x=0,y=84,w=252,h=100")]:
             with self.subTest(name=name):
                 row = next(row for row in rows if row["portrait"] == name)
                 output = side.portrait_layer([(0, 4, row["portrait"])], set())

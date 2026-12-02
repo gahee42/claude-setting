@@ -42,10 +42,16 @@ CHARACTER_ICONS = True    # Ghostty: draw character pictures in the same two col
 # Main cast first, then supporting and Mermaid Island characters. Sources: assets/chiikawa/README.md.
 CHARACTERS = ("chiikawa hachiware usagi momonga kurimanju rakko shisa kani pochette labor ramen pajamas "
               "anoko dekatsuyo ode goblin shimajiro siren hitohafutaba mermaid").split()
-# Transparent cutouts and shop portraits use the complete image. Movie rectangles omit captions
-# and show larger faces for the tall figures.
-CHARACTER_CROPS = dict(shimajiro=(64, 0, 128, 120), siren=(0, 0, 196, 180),
-                      hitohafutaba=(0, 48, 252, 192), mermaid=(0, 80, 252, 144))
+# Trim transparent margins around the shop faces; keep ears and manes. Movie crops focus on heads,
+# retaining both characters in the pairs. Armor and pajama portraits use their complete image.
+CHARACTER_CROPS = dict(chiikawa=(16, 16, 144, 144), hachiware=(17, 17, 141, 141),
+                      usagi=(7, 7, 161, 161), momonga=(7, 7, 161, 161),
+                      kurimanju=(18, 18, 139, 139), rakko=(16, 17, 143, 143),
+                      shisa=(9, 10, 157, 157), kani=(18, 19, 138, 138),
+                      anoko=(8, 8, 159, 159), dekatsuyo=(2, 2, 171, 171),
+                      ode=(16, 17, 143, 143), goblin=(6, 8, 159, 159),
+                      shimajiro=(62, 0, 126, 104), siren=(0, 0, 190, 136),
+                      hitohafutaba=(0, 56, 252, 132), mermaid=(0, 84, 252, 100))
 BUSY_SIGN, IDLE_SIGN = "💦", "💤"   # beside a critter: its session works / waits for you
 CRITTER_HOLD = 30         # seconds a session may be missing from Ghostty's list and still keep its critter
 HERE_BG = 23              # behind this panel's own session, first in the 세션 list (xterm-256)
@@ -265,7 +271,7 @@ def character_image(name):
 def portrait_layer(portraits, uploaded):
     """Place pictures after the text so its erase-line commands cannot erase them. Keep pixel data in
     the terminal, clear old placements on every redraw (including folding and shorter lists), and never
-    move the text cursor or request replies. Movie source rectangles omit their printed names.
+    move the text cursor or request replies. Source rectangles frame faces and omit printed names.
     `portraits` contains only visible image positions: (zero-based line, one-based column, name).
     Kitty graphics protocol: https://sw.kovidgoyal.net/kitty/graphics-protocol/
     """
