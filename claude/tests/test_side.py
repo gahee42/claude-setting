@@ -1,0 +1,224 @@
+"""Run with python3 -m unittest discover -s claude/tests -v. No live sessions or terminal required."""
+import base64
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+spec = importlib.util.spec_from_file_location("side", Path(__file__).resolve().parents[1] / "side.py")
+side = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(side)
+
+
+def sessions(*ids):
+    return [dict(id=tid, window="W1", mark=side.IDLE_MARK, title="세션 " + tid) for tid in ids]
+
+
+class CharacterTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for context in (patch.object(side, "FEED_DIR", tmp.name),
+                        patch.dict(os.environ, TERM_PROGRAM="ghostty"),
+                        patch.object(side.sl, "session_title", return_value="세션 T0"),
+                        patch.object(side.sl, "session_outputs", return_value=([], [], []))):
+            context.start()
+            self.addCleanup(context.stop)
+        side.character_image.cache_clear()
+        self.addCleanup(side.character_image.cache_clear)
+
+    def test_order_wraps_after_official_cast_and_survives_reordering(self):
+        rows = sessions(*(f"T{i}" for i in range(23)))
+        side.give_critters(rows)
+        expected = ["chiikawa", "hachiware", "usagi", "momonga", "kurimanju", "rakko", "shisa",
+                    "kani", "pochette", "labor", "ramen", "pajamas", "anoko", "dekatsuyo", "ode", "goblin",
+                    "shimajiro", "siren", "hitohafutaba", "mermaid", "chiikawa", "hachiware", "usagi"]
+        self.assertEqual([s["portrait"] for s in rows], expected)
+        again = sessions(*(s["id"] for s in reversed(rows)))
+        side.give_critters(again)
+        self.assertEqual([s["portrait"] for s in again], expected[::-1])
+
+    def test_existing_animal_slots_are_preserved(self):
+        Path(side.FEED_DIR, "critters.json").write_text(json.dumps({"held": {"T0": 2}, "gone": {}}))
+        rows = sessions("T0", "T1")
+        side.give_critters(rows)
+        self.assertEqual([s["portrait"] for s in rows], ["usagi", "chiikawa"])
+
+    def test_kani_keeps_slot_and_former_repeats_get_extra_characters(self):
+        Path(side.FEED_DIR, "critters.json").write_text(json.dumps({"held": {"kani-session": 7, "extra": 12}, "gone": {}}))
+        rows = sessions("extra", "kani-session")
+        side.give_critters(rows)
+        self.assertEqual([s["portrait"] for s in rows], ["anoko", "kani"])
+
+    def test_every_character_has_a_png_and_a_crop_inside_the_image(self):
+        self.assertEqual(len(side.CHARACTERS), len(set(side.CHARACTERS)))
+        for name in side.CHARACTERS:
+            with self.subTest(name=name):
+                data = base64.b64decode(side.character_image(name))
+                self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+                width, height = struct.unpack(">II", data[16:24])
+                crop = side.CHARACTER_CROPS.get(name, (0, 0, 90, 112))
+                if crop:
+                    x, y, w, h = crop
+                    self.assertGreater(w, 0)
+                    self.assertGreater(h, 0)
+                    self.assertGreaterEqual(x, 0)
+                    self.assertGreaterEqual(y, 0)
+                    self.assertLessEqual(x + w, width)
+                    self.assertLessEqual(y + h, height)
+
+    def test_missing_session_keeps_its_slot_until_hold_expires(self):
+        with patch.object(side.time, "time", return_value=100):
+            side.give_critters(sessions("T0"))
+            side.give_critters([])
+        rows = sessions("T1")
+        with patch.object(side.time, "time", return_value=101): side.give_critters(rows)
+        self.assertEqual(rows[0]["portrait"], "hachiware")
+        rows = sessions("T1", "T2")
+        with patch.object(side.time, "time", return_value=100 + side.CRITTER_HOLD + 1): side.give_critters(rows)
+        self.assertEqual(rows[1]["portrait"], "chiikawa")
+
+    def test_missing_asset_or_disabled_pictures_preserve_animals(self):
+        for context in (patch.object(side, "CHARACTER_ICONS", False),
+                        patch.object(side, "character_image", return_value=""),
+                        patch.dict(os.environ, TERM_PROGRAM="other")):
+            with context:
+                rows = sessions("T0")
+                side.give_critters(rows)
+                self.assertNotIn("portrait", rows[0])
+                self.assertEqual(side.badge(rows[0]), side.CRITTERS[0] + side.IDLE_SIGN)
+        with patch.object(side, "CRITTERS", []):
+            rows = sessions("T0")
+            side.give_critters(rows)
+            self.assertNotIn("portrait", rows[0])
+            self.assertEqual(side.vlen(side.badge(rows[0])), 1)
+
+    def test_state_signs_and_badge_width_are_unchanged(self):
+        row = sessions("T0")[0]
+        side.give_critters([row])
+        self.assertEqual(side.badge(row), "  " + side.IDLE_SIGN)
+        row["mark"] = "✻"
+        self.assertEqual(side.badge(row), "  " + side.BUSY_SIGN)
+        self.assertEqual(side.vlen(side.badge(row)), 4)
+        self.assertEqual(side.vlen(side.badge(row, 3)), 1)
+
+    def test_png_upload_is_chunked_exactly_and_reused(self):
+        rows = sessions("T0")
+        side.give_critters(rows)
+        uploaded = set()
+        portraits = [(5, 4, "chiikawa")]
+        output = side.portrait_layer(portraits, uploaded)
+        chunks = re.findall(r"\x1b_G([^;]*);([^\x1b]*)\x1b\\", output)
+        data = [payload for keys, payload in chunks if "m=" in keys]
+        self.assertTrue(all(len(chunk) <= 4096 for chunk in data))
+        self.assertEqual(base64.b64decode("".join(data)), Path(side.HERE, "assets/chiikawa/chiikawa.png").read_bytes())
+        self.assertIn("\033[6;4H", output)
+        self.assertIn("c=2,r=1,x=0,y=0,w=90,h=112,C=1,q=2", output)
+        self.assertTrue(output.endswith("\0338"))
+        second = side.portrait_layer(portraits, uploaded)
+        self.assertNotIn("a=t", second)
+        self.assertIn("a=p", second)
+
+    def test_folded_and_short_lists_clear_old_images_and_keep_click_targets(self):
+        rows = sessions("T0", "T1", "T2")
+        side.give_critters(rows)
+        for width in (4, 5, 12):
+            targets, portraits = {}, []
+            lines = side.strip({"sessionId": "demo"}, width, 4, rows, targets, portraits)
+            # One session fits before the overflow count; hidden sessions have no image or click target.
+            self.assertEqual(targets, {2: [(1, width, ("focus", "T0"))]})
+            output = side.portrait_layer(portraits, set())
+            self.assertIn("a=d,d=a,q=2", output)
+            self.assertEqual(output.count("a=p"), int(width >= 5))
+            if width >= 5: self.assertIn("\033[3;2H", output)
+            self.assertLessEqual(side.vlen(lines[2]), width)
+        empty = side.portrait_layer([], set())
+        self.assertIn("a=d,d=a,q=2", empty)
+        self.assertNotIn("a=p", empty)
+
+    def test_extra_portraits_use_their_own_source_area(self):
+        rows = sessions(*(f"T{i}" for i in range(len(side.CHARACTERS))))
+        side.give_critters(rows)
+        for name, expected_area in [("anoko", "c=2,r=1,C=1"),
+                                    ("siren", "x=0,y=0,w=196,h=180"),
+                                    ("shimajiro", "x=64,y=0,w=128,h=120"),
+                                    ("hitohafutaba", "x=0,y=48,w=252,h=192"),
+                                    ("mermaid", "x=0,y=80,w=252,h=144")]:
+            with self.subTest(name=name):
+                row = next(row for row in rows if row["portrait"] == name)
+                output = side.portrait_layer([(0, 4, row["portrait"])], set())
+                self.assertEqual(output.count("a=p"), 1)
+                self.assertIn(expected_area, output)
+
+    def test_expanded_frame_only_draws_visible_clickable_sessions(self):
+        rows = sessions("T0", "T1", "T2", "T3")
+        side.give_critters(rows)
+        feed = dict(sessionId="demo", at=side.time.time() * 1000)
+        targets, portraits = {}, []
+        with patch.object(side, "SESS_GRID", False):
+            lines = side.frame(feed, 34, 17, rows, targets, portraits=portraits)
+        output = side.portrait_layer(portraits, set())
+        focuses = {line: action for line, cells in targets.items() for _, _, action in cells if action[0] == "focus"}
+        self.assertEqual(len(focuses), 2)
+        self.assertEqual(output.count("a=p"), len(focuses))
+        for line, action in focuses.items():
+            self.assertLess(line, len(lines))
+            self.assertIn(f"\033[{line + 1};4H", output)
+            self.assertLessEqual(side.vlen(lines[line]), 34)
+
+
+    def test_grid_draws_once_per_cell_and_once_on_the_hover_title(self):
+        rows = sessions("T0", "T1", "T2", "T3")
+        side.give_critters(rows)
+        rows[0]["is_here"] = True
+        rows[1]["title"] = "긴 세션 제목이 두 줄로 나뉘어 보이는 상태"
+        targets, portraits = {}, []
+        lines = side.grid(rows, 34, 6, targets, 10, "T1", portraits)
+        self.assertEqual(portraits, [(10, 8, "chiikawa"), (10, 18, "hachiware"),
+                                     (10, 28, "usagi"), (14, 4, "hachiware")])
+        for line in (10, 11, 12):
+            for column, tid in [(8, "T0"), (18, "T1"), (28, "T2")]:
+                self.assertEqual(side.hit(targets, column, line), ("focus", tid))
+        self.assertEqual(side.hit(targets, 4, 14), ("focus", "T1"))
+        output = side.portrait_layer(portraits, set())
+        self.assertEqual(output.count("a=t"), 3)
+        self.assertEqual(output.count("a=p"), 4)
+        self.assertEqual(len(set(re.findall(r"a=p,i=\d+,p=(\d+)", output))), 4)
+        self.assertTrue(any("+1" in line for line in lines))
+        self.assertTrue(all(side.vlen(line) <= 34 for line in lines))
+
+    def test_grid_hides_images_when_short_or_disabled(self):
+        rows = sessions("T0", "T1", "T2")
+        side.give_critters(rows)
+        portraits = []
+        side.grid(rows, 34, 3, {}, 0, None, portraits)
+        self.assertEqual(portraits, [])
+        with patch.object(side, "CHARACTER_ICONS", False):
+            rows = sessions("T0", "T1")
+            side.give_critters(rows)
+            portraits = []
+            lines = side.grid(rows, 34, 6, {}, 0, None, portraits)
+        self.assertEqual(portraits, [])
+        self.assertIn(side.CRITTERS[0], lines[0])
+
+    def test_frame_collects_grid_positions_inside_visible_rows(self):
+        rows = sessions("T0", "T1", "T2", "T3")
+        side.give_critters(rows)
+        targets, portraits = {}, []
+        feed = dict(sessionId="demo", at=side.time.time() * 1000)
+        lines = side.frame(feed, 34, 21, rows, targets, portraits=portraits)
+        self.assertEqual(len(portraits), 3)
+        self.assertEqual([column for _, column, _ in portraits], [8, 18, 28])
+        for (line, column, _), row in zip(portraits, rows):
+            self.assertLess(line, len(lines))
+            self.assertEqual(side.hit(targets, column, line), ("focus", row["id"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
