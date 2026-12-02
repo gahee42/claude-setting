@@ -11,15 +11,15 @@
 | 1 | chiikawa.png | 치이카와 | [01chiikawa.png](https://chiikawamarket.jp/cdn/shop/collections/01chiikawa.png?v=1766471514&width=175) |
 | 2 | hachiware.png | 하치와레 | [02hachiware.png](https://chiikawamarket.jp/cdn/shop/collections/02hachiware.png?v=1766471495&width=175) |
 | 3 | usagi.png | 우사기 | [03usagi.png](https://chiikawamarket.jp/cdn/shop/collections/03usagi.png?v=1766471469&width=175) |
-| 4 | momonga.png | 모몽가 | [04momonga.png](https://chiikawamarket.jp/cdn/shop/collections/04momonga.png?v=1766471446&width=175) |
-| 5 | kurimanju.png | 쿠리만쥬 | [05kurimanju.png](https://chiikawamarket.jp/cdn/shop/collections/05kurimanju.png?v=1766471420&width=175) |
-| 6 | rakko.png | 랏코 | [06rakko.png](https://chiikawamarket.jp/cdn/shop/collections/06rakko.png?v=1766471399&width=175) |
-| 7 | shisa.png | 시사 | [07sisa.png](https://chiikawamarket.jp/cdn/shop/collections/07sisa.png?v=1766471376&width=175) |
-| 8 | kani.png | 카니 | [08furuhonya.png](https://chiikawamarket.jp/cdn/shop/collections/08furuhonya.png?v=1766471345&width=175) |
-| 13 | anoko.png | 아노코 | [09anoko.png](https://chiikawamarket.jp/cdn/shop/collections/09anoko.png?v=1766471317&width=175) |
-| 14 | dekatsuyo.png | 데카츠요 | [10dekatsuyo.png](https://chiikawamarket.jp/cdn/shop/collections/10dekatsuyo.png?v=1766471286&width=175) |
-| 15 | ode.png | 오데 | [11ode.png](https://chiikawamarket.jp/cdn/shop/collections/11ode.png?v=1766471207&width=175) |
-| 16 | goblin.png | 고블린 | [15goburin.png](https://chiikawamarket.jp/cdn/shop/collections/15goburin.png?v=1766470815&width=175) |
+| 4 | rakko.png | 랏코 | [06rakko.png](https://chiikawamarket.jp/cdn/shop/collections/06rakko.png?v=1766471399&width=175) |
+| 5 | shisa.png | 시사 | [07sisa.png](https://chiikawamarket.jp/cdn/shop/collections/07sisa.png?v=1766471376&width=175) |
+| 6 | momonga.png | 모몽가 | [04momonga.png](https://chiikawamarket.jp/cdn/shop/collections/04momonga.png?v=1766471446&width=175) |
+| 7 | kani.png | 카니 | [08furuhonya.png](https://chiikawamarket.jp/cdn/shop/collections/08furuhonya.png?v=1766471345&width=175) |
+| 8 | kurimanju.png | 쿠리만쥬 | [05kurimanju.png](https://chiikawamarket.jp/cdn/shop/collections/05kurimanju.png?v=1766471420&width=175) |
+| 10 | anoko.png | 아노코 | [09anoko.png](https://chiikawamarket.jp/cdn/shop/collections/09anoko.png?v=1766471317&width=175) |
+| 11 | dekatsuyo.png | 데카츠요 | [10dekatsuyo.png](https://chiikawamarket.jp/cdn/shop/collections/10dekatsuyo.png?v=1766471286&width=175) |
+| 12 | goblin.png | 고블린 | [15goburin.png](https://chiikawamarket.jp/cdn/shop/collections/15goburin.png?v=1766470815&width=175) |
+| 20 | ode.png | 오데 | [11ode.png](https://chiikawamarket.jp/cdn/shop/collections/11ode.png?v=1766471207&width=175) |
 
 ## 갑옷과 파자마 파티즈
 
@@ -29,10 +29,10 @@
 
 | 배정 순서 | 파일 | 캐릭터 | 원본 |
 |---|---|---|---|
-| 9 | pochette.png | 포셰트 갑옷 | [bt_chara_06.png](https://www.anime-chiikawa.jp/images/characters/bt_chara_06.png) |
-| 10 | labor.png | 노동 갑옷 | [bt_chara_07.png](https://www.anime-chiikawa.jp/images/characters/bt_chara_07.png) |
-| 11 | ramen.png | 라멘 갑옷 | [bt_chara_08.png](https://www.anime-chiikawa.jp/images/characters/bt_chara_08.png) |
-| 12 | pajamas.png | 파자마 파티즈 | [bt_chara_11.png](https://www.anime-chiikawa.jp/images/characters/bt_chara_11.png) |
+| 9 | pajamas.png | 파자마 파티즈 | [bt_chara_11.png](https://www.anime-chiikawa.jp/images/characters/bt_chara_11.png) |
+| 13 | pochette.png | 포셰트 갑옷 | [bt_chara_06.png](https://www.anime-chiikawa.jp/images/characters/bt_chara_06.png) |
+| 14 | labor.png | 노동 갑옷 | [bt_chara_07.png](https://www.anime-chiikawa.jp/images/characters/bt_chara_07.png) |
+| 15 | ramen.png | 라멘 갑옷 | [bt_chara_08.png](https://www.anime-chiikawa.jp/images/characters/bt_chara_08.png) |
 
 ## 인어섬 극장판
 
@@ -40,7 +40,7 @@
 
 | 배정 순서 | 파일 | 캐릭터 | 원본 | 표시 영역 x, y, 폭, 높이 |
 |---|---|---|---|---|
-| 17 | shimajiro.png | 시마지로 | [ch_icon_10.webp](https://chiikawa.toho-movie.jp/atm/img/ch_icon_10.webp) | 62, 0, 126, 104 |
-| 18 | siren.png | 세이렌 | [ch_icon_11.webp](https://chiikawa.toho-movie.jp/atm/img/ch_icon_11.webp) | 0, 0, 190, 136 |
-| 19 | hitohafutaba.png | 한잎이·두잎이 | [ch_icon_09.webp](https://chiikawa.toho-movie.jp/atm/img/ch_icon_09.webp) | 0, 56, 252, 132 |
-| 20 | mermaid.png | 인어 | [ch_icon_12.webp](https://chiikawa.toho-movie.jp/atm/img/ch_icon_12.webp) | 0, 84, 252, 100 |
+| 16 | hitohafutaba.png | 한잎이·두잎이 | [ch_icon_09.webp](https://chiikawa.toho-movie.jp/atm/img/ch_icon_09.webp) | 0, 56, 252, 132 |
+| 17 | siren.png | 세이렌 | [ch_icon_11.webp](https://chiikawa.toho-movie.jp/atm/img/ch_icon_11.webp) | 0, 0, 190, 136 |
+| 18 | mermaid.png | 인어 | [ch_icon_12.webp](https://chiikawa.toho-movie.jp/atm/img/ch_icon_12.webp) | 0, 84, 252, 100 |
+| 19 | shimajiro.png | 시마지로 | [ch_icon_10.webp](https://chiikawa.toho-movie.jp/atm/img/ch_icon_10.webp) | 62, 0, 126, 104 |
