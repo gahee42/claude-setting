@@ -14,14 +14,16 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("side", Path(__file__).resolve().parents[1] / "side.py")
 side = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(side)
+account_email = side.account_email                             # the real reader, for AccountTests
 
 
 def setUpModule():
-    """No test reads this machine's usage cache or status files, or starts statusline-usage.py's fetch."""
+    """No test reads this machine's usage cache, status files or logged-in account, or starts statusline-usage.py's fetch."""
     tmp = tempfile.TemporaryDirectory()
     unittest.addModuleCleanup(tmp.cleanup)
     for context in (patch.object(side.sl, "usage_windows", return_value={}),
-                    patch.object(side.sl, "STATUS_DIR", tmp.name)):
+                    patch.object(side.sl, "STATUS_DIR", tmp.name),
+                    patch.object(side, "account_email", return_value="")):
         context.start()
         unittest.addModuleCleanup(context.stop)
 
@@ -623,6 +625,87 @@ class ArtifactClickTests(unittest.TestCase):
         with patch.object(side.subprocess, "Popen") as popen:   # open_url takes an artifact's address too
             side.open_url(self.arts[0][0])
             self.assertEqual(popen.call_args.args[0], ["open", self.arts[0][0]])
+
+
+class AccountTests(unittest.TestCase):
+    """The panel's top line: the email of the Claude account logged in on this machine."""
+
+    EMAIL = "someone@example.com"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.file = os.path.join(tmp.name, ".claude.json")
+        for context in (patch.object(side, "ACCOUNT_FILE", self.file),
+                        patch.dict(side._account, at=None, email=""),
+                        patch.object(side.sl, "session_title", return_value="세션 제목"),
+                        patch.object(side.sl, "session_outputs", return_value=([], [], []))):
+            context.start()
+            self.addCleanup(context.stop)
+        self.feed = dict(sessionId="0123abcd-4567", at=side.time.time() * 1000)
+        self.stamp = 1_700_000_000
+
+    def write(self, text):
+        with open(self.file, "w", encoding="utf-8") as f: f.write(text)
+        self.stamp += 1                                        # a new mtime each write, however quick
+        os.utime(self.file, (self.stamp, self.stamp))
+
+    def plain(self, lines):
+        return [side.sl.ANSI.sub("", line) for line in lines]
+
+    def test_the_email_is_the_top_line_above_the_title(self):
+        with patch.object(side, "account_email", return_value=self.EMAIL):
+            lines = side.frame(self.feed, 34, 40, None, {})
+            waiting = side.frame({}, 34, 40, None, {})          # before the session id comes: still on top
+        plain = self.plain(lines)
+        self.assertTrue(plain[0].endswith(self.EMAIL))
+        self.assertIn("세션 제목", plain[1])
+        self.assertTrue(self.plain(waiting)[0].endswith(self.EMAIL))
+        self.assertIn("기다리는 중", self.plain(waiting)[1])
+
+    def test_a_long_email_is_cut_to_the_width(self):
+        long = "a-very-long-mailbox-name@an-example-domain.com"
+        with patch.object(side, "account_email", return_value=long):
+            line = side.frame(self.feed, 34, 40, None, {})[0]
+        self.assertEqual(side.vlen(line), 34)
+        self.assertTrue(self.plain([line])[0].endswith("…"))
+
+    def test_no_line_without_an_account_or_with_the_knob_off(self):
+        with patch.object(side, "account_email", return_value=""):
+            self.assertIn("세션 제목", self.plain(side.frame(self.feed, 34, 40, None, {}))[0])
+        with patch.object(side, "account_email", return_value=self.EMAIL), patch.object(side, "ACCOUNT_LINE", False):
+            self.assertIn("세션 제목", self.plain(side.frame(self.feed, 34, 40, None, {}))[0])
+
+    def test_the_click_targets_move_down_with_it(self):
+        targets = {}
+        with patch.object(side, "account_email", return_value=self.EMAIL):
+            lines = side.frame(self.feed, 34, 40, [], targets)
+        at = next(i for i, line in enumerate(self.plain(lines)) if "0123abcd" in line)
+        self.assertEqual(side.hit(targets, 1, at), ("copy", "0123abcd-4567"))
+
+    def test_reads_oauth_account_email_and_again_only_when_the_file_changes(self):
+        self.assertEqual(account_email(), "")                  # no file
+        self.write(json.dumps({"oauthAccount": {"emailAddress": self.EMAIL}, "projects": {}}))
+        self.assertEqual(account_email(), self.EMAIL)
+        with patch.object(side.json, "load") as load:          # same file: no new read
+            self.assertEqual(account_email(), self.EMAIL)
+            load.assert_not_called()
+        self.write(json.dumps({"oauthAccount": {"emailAddress": "other@example.com"}}))
+        self.assertEqual(account_email(), "other@example.com")
+
+    def test_a_half_written_file_keeps_the_last_email_and_is_read_again(self):
+        self.write(json.dumps({"oauthAccount": {"emailAddress": self.EMAIL}}))
+        self.assertEqual(account_email(), self.EMAIL)
+        self.write('{"oauthAccount": {"emailAdd')
+        self.assertEqual(account_email(), self.EMAIL)
+        with open(self.file, "w", encoding="utf-8") as f: f.write(json.dumps({"oauthAccount": {"emailAddress": "next@example.com"}}))
+        os.utime(self.file, (self.stamp, self.stamp))         # the same mtime as the half-written one
+        self.assertEqual(account_email(), "next@example.com")
+
+    def test_logged_out_or_odd_shapes_show_nothing(self):
+        for text in ("{}", '{"oauthAccount": null}', '{"oauthAccount": {"emailAddress": 7}}', "[]", "null"):
+            self.write(text)
+            self.assertEqual(account_email(), "", text)
 
 
 class CopySidTests(unittest.TestCase):
