@@ -14,6 +14,11 @@ declare module 'claude-code' {
       open: Shaped<Open | null>
       tasks: Shaped<Task[]>
       dismissed: boolean
+      /**
+       * Background work in flight at the last turn's end (shells, monitors, workflows, background
+       * subagents): what will wake the session. 0 once none is, and after the session's end.
+       */
+      inFlight: number
       /** The panel is on screen, folded or not: the status line under the prompt is hidden. */
       panelShowing: boolean
     }

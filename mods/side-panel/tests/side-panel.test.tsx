@@ -81,6 +81,7 @@ function world(on: On, m: Machine) {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.state', (_, e) => ({ status: e.status }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  on('classic.Stop', () => ({})) // no settings hook beneath: the turn ends as it would
   // The engine's own status line beneath the mod: the command's text.
   on('ui.render', { component: 'StatusLine' }, ($, e) => {
     const { Text } = $.ui.resolve(e)
@@ -122,6 +123,15 @@ const lastFeed = (files: Record<string, string>) => JSON.parse(Object.values(fil
 
 const WAITING = '/Users/me/.claude/side/waiting/4242.json'
 const PROMPT = { status: 'waiting', waitingFor: 'permission prompt' } as const
+const BACKGROUND = '/Users/me/.claude/side/background/4242.json'
+const SHELL = { id: 'b1', type: 'shell', status: 'running', description: 'CI 기다리기', command: 'gh pr checks --watch' }
+const AGENT = { id: 'a1', type: 'subagent', status: 'running', description: '찾기', agent_type: 'Explore' }
+
+/** A turn's end as a session has it: the Stop with what is still in flight, then the session going idle. */
+async function endTurn($: Engine, inFlight: NonNullable<Parameters<Engine['classic']['Stop']>[0]['background_tasks']>) {
+  await $.classic.Stop({ stop_hook_active: false, background_tasks: inFlight })
+  await $.session.state({ status: 'idle' })
+}
 
 test('AppleScript text is quoted; the split goes left, waits for nothing and gives the keys back', () => {
   expect(asText('a "b" \\c')).toBe('"a \\"b\\" \\\\c"')
@@ -263,7 +273,7 @@ test('while a permission prompt waits, a file names this terminal; it goes once 
   expect(JSON.parse(files[WAITING] ?? '{}')).toMatchObject({ termId: 'T1', pid: 4242, waitingFor: 'permission prompt' })
 
   await $.session.state({ status: 'busy' })
-  expect(files).not.toHaveProperty(WAITING)
+  expect(files[WAITING]).toBeUndefined()
 })
 
 test('with no panel open, the waiting file looks up this terminal once and keeps it', { options: { autoOpen: false } }, async ($, on) => {
@@ -274,7 +284,7 @@ test('with no panel open, the waiting file looks up this terminal once and keeps
   await $.session.state(PROMPT)
   expect(JSON.parse(files[WAITING] ?? '{}')).toMatchObject({ termId: 'T7' })
   await $.session.state({ status: 'idle' })
-  expect(files).not.toHaveProperty(WAITING)
+  expect(files[WAITING]).toBeUndefined()
   await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
   expect(JSON.parse(files[WAITING] ?? '{}')).toMatchObject({ termId: 'T7', waitingFor: 'input needed' })
   expect(lookups.length).toBe(1)
@@ -285,14 +295,61 @@ test('a reload removes a waiting file left from before it', { options: { autoOpe
   files[WAITING] = JSON.stringify({ termId: 'T1', pid: 4242 })
   await $.session.start(START)
   await $.session.state({ status: 'busy' }) // queued behind the start's own check
-  expect(files).not.toHaveProperty(WAITING)
+  expect(files[WAITING]).toBeUndefined()
 })
 
-test('a headless run writes no waiting file: it would find the session that started it', async ($, on) => {
+test('a headless run writes no waiting or background file: it would find the session that started it', async ($, on) => {
   const { files } = world(on, {})
   await $.session.start({ ...START, isInteractive: false })
   await $.session.state(PROMPT)
+  await endTurn($, [SHELL])
   expect(files).toEqual({})
+})
+
+test('a turn that ends with background work in flight leaves a file naming this terminal; one with none removes it', async ($, on) => {
+  const { files, clock } = world(on, {})
+  await $.session.start(START)
+  await clock.advance(1_500)
+
+  await endTurn($, [SHELL, AGENT])
+  expect(JSON.parse(files[BACKGROUND] ?? '{}')).toMatchObject({ termId: 'T1', pid: 4242, running: 2 })
+  await $.session.state({ status: 'busy' }) // a turn of the person's own while it runs keeps it
+  expect(files[BACKGROUND]).toBeDefined()
+
+  await endTurn($, [])
+  expect(files[BACKGROUND]).toBeUndefined()
+})
+
+test('a background subagent alone is work in flight too', async ($, on) => {
+  const { files, clock } = world(on, {})
+  await $.session.start(START)
+  await clock.advance(1_500)
+  await endTurn($, [AGENT])
+  expect(JSON.parse(files[BACKGROUND] ?? '{}')).toMatchObject({ termId: 'T1', running: 1 })
+})
+
+test('with no panel open, the background file looks up this terminal once and keeps it', { options: { autoOpen: false } }, async ($, on) => {
+  const { files, lookups } = world(on, { own: 'T7' })
+  await $.session.start(START)
+  await endTurn($, [SHELL])
+  expect(JSON.parse(files[BACKGROUND] ?? '{}')).toMatchObject({ termId: 'T7' })
+  await $.session.state(PROMPT)
+  expect(JSON.parse(files[WAITING] ?? '{}')).toMatchObject({ termId: 'T7' })
+  expect(lookups.length).toBe(1)
+})
+
+test('a reload keeps the background file while the work runs; the session ending removes it', async ($, on) => {
+  const { files, clock } = world(on, {})
+  await $.session.start(START)
+  await clock.advance(1_500)
+  await endTurn($, [SHELL])
+
+  await $.session.start(START)
+  await $.session.state({ status: 'idle' }) // queued behind the start's own check
+  expect(files[BACKGROUND]).toBeDefined()
+
+  await $.session.end({ reason: 'clear', sessionId: ID, resume: { id: ID } })
+  expect(files[BACKGROUND]).toBeUndefined()
 })
 
 test('a headless /side opens nothing: it would split the session that started it', async ($, on) => {
@@ -306,10 +363,11 @@ test('a headless /side opens nothing: it would split the session that started it
   expect(text).toContain('claude -p')
 })
 
-test('outside Ghostty no waiting file is written', async ($, on) => {
+test('outside Ghostty no waiting or background file is written', async ($, on) => {
   const { files } = world(on, { env: { TERM_PROGRAM: 'iTerm.app' } })
   await $.session.start(START)
   await $.session.state(PROMPT)
+  await endTurn($, [SHELL])
   expect(files).toEqual({})
 })
 

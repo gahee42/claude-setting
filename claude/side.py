@@ -19,7 +19,9 @@ In Ghostty the last section shows every Claude Code session open in any Ghostty 
 terminals' titles, as a grid (SESS_GRID): a cell per session of its own Chiikawa character (as big as
 PORTRAIT_BOX when every row fits so, else two columns), a short title under it, and an orange line under that while it works, a red "❗확인" while it waits on your
 permission, or a blue "？선택" while it waits on your pick (a question, a picker such as /model): the mod writes
-FEED_DIR/waiting/<pid>.json then, with what it waits on. Under the grid, the full title of the session the mouse
+FEED_DIR/waiting/<pid>.json then, with what it waits on. A session whose turn ended with background work in
+flight (a shell, a monitor, a background agent) is titled ✳ as a done one, yet draws as working: the mod writes
+FEED_DIR/background/<pid>.json until a turn ends with none. Under the grid, the full title of the session the mouse
 is over (mode 1003 reports the moves), else of this panel's own. A click on a cell or that title brings the
 session's window to the front, on whichever display it is. This panel's own session comes first, on
 HERE_BG: the terminal the panel split from, which the feed names, else the one session in the
@@ -380,10 +382,17 @@ MOTION_STATES = ("work", "sleep", "wait", "permission")
 MOTION_FPS = 16
 
 
+def is_working(s):
+    """Whether a session works: a turn runs (Claude Code's spinner before its title), or the turn ended with
+    background work in flight that will wake it ("in_background", though the title says ✳ as for a done
+    one). One that waits on you does not."""
+    return not s.get("is_waiting") and (s["mark"] != IDLE_MARK or bool(s.get("in_background")))
+
+
 def motion_state(session):
     if session.get("is_waiting"):
         return "wait" if session.get("is_choosing") else "permission"
-    return "sleep" if session["mark"] == IDLE_MARK else "work"
+    return "work" if is_working(session) else "sleep"
 
 
 @functools.cache
@@ -460,12 +469,10 @@ def portrait_layer(portraits, uploaded, tick=0, motion_only=False):
     return "\0337" + "".join(out) + "\0338" if out else ""
 
 
-def mark_waiting(sessions):
-    """Set "is_waiting" on each session that waits on you to answer: the mod writes FEED_DIR/waiting/<pid>.json,
-    naming the session's Ghostty terminal and what it waits on, while its session waits, and removes it after.
-    "is_choosing" too where that is a pick (CHOICE_WAITS) rather than a permission. A file whose Claude
-    Code process is gone (killed mid-prompt) is removed here; one being written, or unreadable, is skipped."""
-    folder, waiting = os.path.join(FEED_DIR, "waiting"), {}
+def read_marks(kind):
+    """{Ghostty terminal id: mark} from FEED_DIR/<kind>/<pid>.json, the files the mod keeps per session. A file
+    whose Claude Code process is gone (killed, crashed) is removed here; one being written, or unreadable, is skipped."""
+    folder, marks = os.path.join(FEED_DIR, kind), {}
     try: names = os.listdir(folder)
     except OSError: names = []
     for name in names:
@@ -480,10 +487,27 @@ def mark_waiting(sessions):
             try: os.unlink(path)
             except OSError: pass
             continue
-        waiting[mark.get("termId")] = mark.get("waitingFor")
+        marks[mark.get("termId")] = mark
+    return marks
+
+
+def mark_waiting(sessions):
+    """Set "is_waiting" on each session that waits on you to answer: the mod writes FEED_DIR/waiting/<pid>.json,
+    naming the session's Ghostty terminal and what it waits on, while its session waits, and removes it after.
+    "is_choosing" too where that is a pick (CHOICE_WAITS) rather than a permission."""
+    waiting = read_marks("waiting")
     for s in sessions:
         s["is_waiting"] = s["id"] in waiting
-        s["is_choosing"] = waiting.get(s["id"]) in CHOICE_WAITS
+        s["is_choosing"] = s["is_waiting"] and waiting[s["id"]].get("waitingFor") in CHOICE_WAITS
+
+
+def mark_background(sessions):
+    """Set "in_background" on each session whose last turn ended with background work in flight (a shell, a
+    monitor, a workflow, a background agent): the mod writes FEED_DIR/background/<pid>.json, naming the session's
+    Ghostty terminal, until a turn ends with none."""
+    running = read_marks("background")
+    for s in sessions:
+        s["in_background"] = s["id"] in running
 
 
 def wait_sign(s):
@@ -492,15 +516,16 @@ def wait_sign(s):
 
 
 def badge(s, room=99):
-    """What stands before a session's title: its critter with 💦 while it works, ❗ while it waits on your
-    permission, ？ while it waits on your pick, 💤 while it is done; Claude Code's own mark (spinner orange,
-    ✳ dim, red or CHOICE_COLOR while it waits on you) when it has no critter or `room` columns are too few."""
-    is_idle = s["mark"] == IDLE_MARK
+    """What stands before a session's title: its critter with 💦 while it works (is_working), ❗ while it waits
+    on your permission, ？ while it waits on your pick, 💤 while it is done; Claude Code's own mark (orange while
+    it works, ✳ dim when done, red or CHOICE_COLOR while it waits on you) when it has no critter or `room`
+    columns are too few."""
+    is_busy = is_working(s)
     if s.get("critter"):
-        sign = wait_sign(s) if s.get("is_waiting") else IDLE_SIGN if is_idle else BUSY_SIGN
+        sign = wait_sign(s) if s.get("is_waiting") else BUSY_SIGN if is_busy else IDLE_SIGN
         b = ("  " if s.get("portrait") else s["critter"]) + sign
         if vlen(b) <= room: return b
-    color = (CHOICE_COLOR if s.get("is_choosing") else C["bad"]) if s.get("is_waiting") else C["dim"] if is_idle else C["warn"]
+    color = (CHOICE_COLOR if s.get("is_choosing") else C["bad"]) if s.get("is_waiting") else C["warn"] if is_busy else C["dim"]
     return fg(color) + s["mark"] + R
 
 
@@ -508,7 +533,7 @@ def title_look(s):
     """A session title's style: bold for this panel's own session. Beside a critter, a done session's title
     is dimmer, since 💤 and 💦 do not tell apart by color the way the orange spinner did; one that waits on you is not."""
     if s.get("is_here"): return f"\033[1m{fg(C['title_fg'])}"
-    is_done = s["mark"] == IDLE_MARK and not s.get("is_waiting")
+    is_done = not is_working(s) and not s.get("is_waiting")
     return fg(C["stat_label"] if s.get("critter") and is_done else C["stat_fg"])
 
 
@@ -517,7 +542,7 @@ def under_line(s, cell):
     CHOICE_COLOR while it waits on your pick, orange ━━ while it works."""
     if s.get("is_choosing"): return f"\033[1m{fg(CHOICE_COLOR)}" + center(short(CHOICE_SIGN + "선택", cell), cell) + R
     if s.get("is_waiting"): return fg(C["bad"]) + center(short(WAIT_SIGN + "확인", cell), cell) + R
-    return fg(C["warn"]) + center("━━" if s["mark"] != IDLE_MARK else "", cell) + R
+    return fg(C["warn"]) + center("━━" if is_working(s) else "", cell) + R
 
 
 def lit(text, width):
@@ -918,7 +943,7 @@ def frame(feed, width, rows, sessions=None, targets=None, hover=None, portraits=
         head = header("sess", "세션", len(sessions), bool(sessions))
         waiting = sum(bool(s.get("is_waiting")) for s in sessions)
         picks = sum(bool(s.get("is_waiting") and s.get("is_choosing")) for s in sessions)
-        busy = sum(s["mark"] != IDLE_MARK and not s.get("is_waiting") for s in sessions)
+        busy = sum(is_working(s) for s in sessions)
         tally = [(None, BUSY_SIGN, busy), (C["bad"], WAIT_SIGN, waiting - picks), (CHOICE_COLOR, CHOICE_SIGN, picks),
                  (None, IDLE_SIGN, len(sessions) - busy - waiting)]
         tally = [(f"{fg(c)}{sign} {n}{fg(C['stat_label'])}" if c else f"{sign} {n}")
@@ -1037,6 +1062,7 @@ def main():
         if sessions is not None:
             give_critters(sessions)
             mark_waiting(sessions)
+            mark_background(sessions)
             for session in sessions:
                 session["motion"] = motion_state(session)
             sessions = group_repos(own_first(sessions, terms, feed, sl.session_title(feed.get("sessionId") or "")))
