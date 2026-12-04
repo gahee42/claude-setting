@@ -891,6 +891,14 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(st, STATUS)
         self.assertAlmostEqual(at, side.time.time(), delta=5)
 
+    def test_the_heartbeat_says_whether_the_panel_is_folded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "k.alive")
+            side.beat(path, False)
+            self.assertEqual(Path(path).read_text(), "open")
+            side.beat(path, True)
+            self.assertEqual(Path(path).read_text(), "folded")
+
 
 if __name__ == "__main__":
     unittest.main()
