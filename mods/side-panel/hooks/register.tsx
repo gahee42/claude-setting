@@ -13,6 +13,10 @@
 // While this session waits on the person (a permission prompt, a question), the mod writes
 // ~/.claude/side/waiting/<pid>.json naming its Ghostty terminal, and removes it once the wait ends,
 // so every open panel can mark this session apart from one that is only idle.
+// A turn that ends with background work in flight (a shell, a monitor, a workflow, a background agent)
+// leaves the session idle, its title ✳ as one that is done; the mod then writes
+// ~/.claude/side/background/<pid>.json naming its Ghostty terminal, until a turn ends with none,
+// so every open panel draws this session working, not asleep.
 // The panel draws what the status line shows (statusline.py keeps it for side.py), so while the panel
 // runs, folded or not (<key>.alive is fresh), the status line under the prompt is hidden
 // (hideStatusLine); closed or gone, the status line is back.
@@ -47,6 +51,8 @@ const open = atom({ plugin: 'side-panel', key: 'open' } as const, null, { shape:
 const tasks = atom({ plugin: 'side-panel', key: 'tasks' } as const, [], { shape: 'tasks-1' })
 // The person closed it (/side, or by hand): a reload or /clear doesn't open it again; /side does.
 const dismissed = atom({ plugin: 'side-panel', key: 'dismissed' } as const, false)
+// Background work in flight at the last turn's end: kept, so a reload goes on drawing the session working.
+const inFlight = atom({ plugin: 'side-panel', key: 'inFlight' } as const, 0)
 // The panel is on screen, folded or not: the status line under the prompt steps aside.
 const panelShowing = atom({ plugin: 'side-panel', key: 'panelShowing' } as const, false)
 
@@ -63,8 +69,8 @@ let heard: SessionState | undefined
 // A person's session. A `claude -p` run from inside one finds that session's tty and pid as its own,
 // so it would mark or split the wrong session; only an interactive one writes the waiting file or opens a panel.
 let isInteractive = false
-// The waiting file's writes and removals, one after another, so the last state wins.
-let waitSync: Promise<void> = Promise.resolve()
+// The waiting and background files' writes and removals, one after another, so the last state wins.
+let markSync: Promise<void> = Promise.resolve()
 // The feed's writes and the open panel's changes, one after another: a write every FEED_MS that was under way
 // can't land after /side or the session's end wrote `closed` or `ended`, which the panel would then miss.
 let feedSync: Promise<unknown> = Promise.resolve()
@@ -99,14 +105,14 @@ export const register: Register = (on, options) => {
       })
     }
     isInteractive = e.isInteractive
-    void syncWaiting($) // a reload: a file left from before it goes, or stays while the wait does
+    void syncMarks($) // a reload: a file left from before it goes, or stays while the wait or the work does
     return started
   })
 
   on('session.state', async ($, e, next) => {
     const told = await next(e)
     heard = e
-    await syncWaiting($)
+    await syncMarks($)
     return told
   })
 
@@ -131,6 +137,8 @@ export const register: Register = (on, options) => {
 
   on('session.end', async ($, e, next) => {
     await inTurn(() => endPanel($, e.reason === 'clear'))
+    await update($, inFlight, () => 0) // the conversation is over: what it left running wakes no one here
+    await syncMarks($)
     return next(e)
   })
 
@@ -145,8 +153,10 @@ export const register: Register = (on, options) => {
   })
 
   on('classic.Stop', async ($, e, next) => {
-    const inFlight = e.background_tasks ?? []
-    await update($, tasks, list => settleTasks(list, inFlight))
+    const live = e.background_tasks ?? []
+    await update($, tasks, list => settleTasks(list, live))
+    await update($, inFlight, () => live.length)
+    void syncMarks($) // not waited on: the turn's end needn't wait on a terminal lookup; the idle after it does
     return next(e)
   })
 }
@@ -229,10 +239,14 @@ async function writeFeed($: EngineInterface, home: string, current: Open, extra:
   await $.fs.write(`${home}/.claude/side/${current.key}.json`, JSON.stringify(feed))
 }
 
-/** Queues bringing the waiting file in line with the session's state; resolves once it is. */
-function syncWaiting($: EngineInterface): Promise<void> {
-  waitSync = waitSync.then(() => writeWaiting($)).catch(() => undefined)
-  return waitSync
+/** Queues bringing the waiting and background files in line with the session; resolves once they are. */
+function syncMarks($: EngineInterface): Promise<void> {
+  markSync = markSync
+    .then(() => writeWaiting($))
+    .catch(() => undefined)
+    .then(() => writeBackground($))
+    .catch(() => undefined)
+  return markSync
 }
 
 /**
@@ -240,20 +254,49 @@ function syncWaiting($: EngineInterface): Promise<void> {
  * terminal; otherwise there is none. Ghostty only: side.py finds sessions by their terminal.
  */
 async function writeWaiting($: EngineInterface): Promise<void> {
-  if (!isInteractive || (await $.env.get('TERM_PROGRAM')) !== 'ghostty') return
+  const at = await markPath($, 'waiting')
+  if (!at) return
+  const state = heard ?? (await $.session.info()).state
+  if (state?.status !== 'waiting') return unmark($, at.path)
+  const termId = await sessionTerminal($)
+  if (!termId) return
+  const mark = { termId, pid: at.pid, waitingFor: state.waitingFor ?? '', at: await $.clock.now() }
+  await $.fs.write(at.path, JSON.stringify(mark))
+}
+
+/**
+ * While the last turn ended with background work in flight, ~/.claude/side/background/<pid>.json
+ * names this session's Ghostty terminal and how much runs; otherwise there is none.
+ */
+async function writeBackground($: EngineInterface): Promise<void> {
+  const at = await markPath($, 'background')
+  if (!at) return
+  const running = await read($, inFlight)
+  if (!running) return unmark($, at.path)
+  const termId = await sessionTerminal($)
+  if (!termId) return
+  await $.fs.write(at.path, JSON.stringify({ termId, pid: at.pid, running, at: await $.clock.now() }))
+}
+
+/**
+ * Where this session's mark of `kind` goes, ~/.claude/side/<kind>/<pid>.json; null where none is kept:
+ * a headless run, which would find the session that started it, and outside Ghostty, as side.py finds
+ * sessions by their terminal.
+ */
+async function markPath($: EngineInterface, kind: 'waiting' | 'background'): Promise<{ path: string; pid: number } | null> {
+  if (!isInteractive || (await $.env.get('TERM_PROGRAM')) !== 'ghostty') return null
   const home = await $.env.get('HOME')
   const pid = (await claudeProcess($))?.pid
-  if (!home || !pid) return
-  const path = `${home}/.claude/side/waiting/${pid}.json`
-  const state = heard ?? (await $.session.info()).state
-  if (state?.status !== 'waiting') {
-    if (await $.fs.exists(path)) await $.fs.remove(path)
-    return
-  }
-  const termId = (await read($, open))?.sessionTermId || ownTermId || (await ownTerminal($))?.termId
-  if (!termId) return
-  const mark = { termId, pid, waitingFor: state.waitingFor ?? '', at: await $.clock.now() }
-  await $.fs.write(path, JSON.stringify(mark))
+  return home && pid ? { path: `${home}/.claude/side/${kind}/${pid}.json`, pid } : null
+}
+
+async function unmark($: EngineInterface, path: string): Promise<void> {
+  if (await $.fs.exists(path)) await $.fs.remove(path)
+}
+
+/** This session's Ghostty terminal: the one the panel split, else the one a lookup found; '' for none. */
+async function sessionTerminal($: EngineInterface): Promise<string> {
+  return (await read($, open))?.sessionTermId || ownTermId || (await ownTerminal($))?.termId || ''
 }
 
 /** As a session starts, in Ghostty, and not closed by the person earlier; folded in a narrow terminal. */
