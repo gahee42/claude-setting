@@ -37,7 +37,13 @@ function world(on: On, m: Machine) {
   on('session.info', () => ({ value: { transcriptPath: '/t.jsonl' } }))
   on('session.root', () => ({ value: '/work' }))
   on('session.cwd', () => ({ value: '/work/.claude/worktrees/a' }))
-  on('agent.list', () => ({ value: [] as AgentInfo[] }))
+  let stall: Promise<void> | null = null // the next agent list waits on this
+  on('agent.list', async () => {
+    const held = stall
+    stall = null
+    if (held) await held
+    return { value: [] as AgentInfo[] }
+  })
   on('command.register', () => ({ value: { command: 'side' } }))
   on('fs.write', (_, e) => {
     files[e.path] = e.text
@@ -74,6 +80,7 @@ function world(on: On, m: Machine) {
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.state', (_, e) => ({ status: e.status }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   // The engine's own status line beneath the mod: the command's text.
   on('ui.render', { component: 'StatusLine' }, ($, e) => {
     const { Text } = $.ui.resolve(e)
@@ -84,7 +91,15 @@ function world(on: On, m: Machine) {
     files[`/Users/me/.claude/side/${key}.alive`] = ''
     mtimes[`/Users/me/.claude/side/${key}.alive`] = clock.now()
   }
-  return { files, splits, copied, clock, lookups, beat }
+  /** Holds the next feed write mid-way, at its agent list, until the function it returns is called. */
+  const holdNextFeed = () => {
+    let release = () => {}
+    stall = new Promise<void>(resolve => {
+      release = resolve
+    })
+    return release
+  }
+  return { files, splits, copied, clock, lookups, beat, holdNextFeed }
 }
 
 const STATUS_LINE = {
@@ -337,4 +352,38 @@ test('with hideStatusLine off the status line stays beside an open panel', { opt
   beat((lastFeed(files) as { key: string }).key)
   await clock.advance(2_000)
   expect(await statusLine($)).toBe('Opus 5.5  ctx 16%')
+})
+
+// Real time, for work the engine does on its own: a feed write let go. The test types leave timers out.
+const { setTimeout: after } = globalThis as unknown as { setTimeout: (run: () => void, ms: number) => unknown }
+const settle = (ms: number) => new Promise<void>(resolve => after(resolve, ms))
+
+test('/side closes the panel even while a feed write is under way: the write does not land after the close', async ($, on) => {
+  const { files, clock, holdNextFeed } = world(on, {})
+  await $.session.start(START)
+  await clock.advance(1_500)
+  const feed = `/Users/me/.claude/side/${(lastFeed(files) as { key: string }).key}.json`
+  const release = holdNextFeed()
+  await clock.advance(2_000) // the feed write every two seconds starts, and is held
+  const closing = $.command.run(RUN_SIDE)
+  await Promise.race([closing, settle(100)])
+  release()
+  await closing
+  await settle(100)
+  expect(JSON.parse(files[feed] ?? '{}')).toMatchObject({ closed: true })
+})
+
+test('the session ending while a feed write is under way still tells the panel', async ($, on) => {
+  const { files, clock, holdNextFeed } = world(on, {})
+  await $.session.start(START)
+  await clock.advance(1_500)
+  const feed = `/Users/me/.claude/side/${(lastFeed(files) as { key: string }).key}.json`
+  const release = holdNextFeed()
+  await clock.advance(2_000)
+  const ending = $.session.end({ reason: 'prompt_input_exit', sessionId: ID, resume: { id: ID } })
+  await Promise.race([ending, settle(100)])
+  release()
+  await ending
+  await settle(100)
+  expect(JSON.parse(files[feed] ?? '{}')).toMatchObject({ ended: true })
 })
