@@ -86,6 +86,7 @@ test('AppleScript text is quoted; the split goes left, waits for nothing and giv
   expect(script).toContain('set wait after command of cfg to false')
   expect(script).toContain('focus t')
   expect(sideCommand('/Users/me', 'k')).toBe('python3 "/Users/me/.claude/side.py" k')
+  expect(sideCommand('/Users/me', 'k', true)).toBe('python3 "/Users/me/.claude/side.py" k --folded')
 })
 
 test("the terminal finder titles this session's tty, asks Ghostty for that title, and puts the title back", () => {
@@ -132,6 +133,7 @@ test('in Ghostty the panel opens by itself as the session starts, left of its ow
   expect(splits.length).toBe(1)
   expect(splits[0]).toContain('set t to terminal id "T1"')
   expect(splits[0]).toContain('"PATH=/opt/homebrew/bin:/usr/bin"')
+  expect(splits[0]).not.toContain('--folded') // 140 columns: full width
   expect(copied).toEqual([])
   // the pid lets side.py close the panel when Claude Code is gone without a session.end
   expect(lastFeed(files)).toMatchObject({ sessionId: ID, transcript: '/t.jsonl', termId: 'NEW', pid: 4242, agents: [], tasks: [] })
@@ -139,12 +141,19 @@ test('in Ghostty the panel opens by itself as the session starts, left of its ow
   expect(lastFeed(files)).toMatchObject({ sessionTermId: 'T1' })
 })
 
-test('it does not open by itself in a narrow terminal, and writes no feed', async ($, on) => {
+test('in a narrow terminal it opens by itself folded, and /side there opens it full width', async ($, on) => {
   const { splits, files, clock } = world(on, { columns: 100 })
   await $.session.start(START)
   await clock.advance(1_500)
-  expect(splits).toEqual([])
-  expect(files).toEqual({})
+  expect(splits.length).toBe(1)
+  expect(splits[0]).toContain('set t to terminal id "T1"')
+  expect(splits[0]).toMatch(/side\.py\\" [\w-]+ --folded"/)
+  expect(lastFeed(files)).toMatchObject({ termId: 'NEW', sessionTermId: 'T1' })
+
+  await $.command.run(RUN_SIDE) // closes it
+  await $.command.run(RUN_SIDE)
+  expect(splits.length).toBe(2)
+  expect(splits[1]).not.toContain('--folded')
 })
 
 test('outside Ghostty nothing opens by itself', async ($, on) => {
