@@ -1,0 +1,4 @@
+interface:
+  display_name: "캐릭터 생성과 모션"
+  short_description: "새 캐릭터를 디자인하고 성격이 드러나는 표정과 동작으로 움직이게 해요"
+  default_prompt: "$character-state-motion으로 졸면서 편지를 쓰는 여우 캐릭터를 만들고, 꾸벅 졸다 다시 펜을 움직이는 애니메이션을 만들어줘."
