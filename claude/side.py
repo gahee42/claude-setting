@@ -10,7 +10,8 @@ title, artifacts, PRs and skills come from statusline.py's own readers and cache
 The top line is the email of the Claude account logged in on this machine (ACCOUNT_LINE), from ACCOUNT_FILE.
 Under the session id, what the status line showed for this session: the model and effort with the cost and time,
 the repository and branch, and the context window's gauge; above the 세션 section, 사용량, the 5h, 7d and per-model
-weekly limits: statusline.py keeps what Claude Code hands it in ~/.claude/side/status/<session>.json.
+weekly limits: statusline.py keeps what Claude Code hands it in ~/.claude/side/status/<session>.json, and the mod hides
+the status line while this panel is open and unfolded (it reads the fold from <key>.alive, which this panel writes).
 The panel exits (and Ghostty closes the split) when the feed says the session ended or /side
 closed it, when that Claude Code process is gone (killed, crashed: no end was written), or when the
 feed has stood still for QUIET seconds (the mod was turned off). Ctrl+C closes it too.
@@ -936,6 +937,14 @@ def strip(feed, width, rows, sessions, targets, portraits=None):
     return out[:rows]
 
 
+def beat(path, folded):
+    """The heartbeat at `path`: the mod stops feeding once it goes quiet, and hides the status line while it says
+    "open" (this panel draws the status then); "folded" shows the status line again."""
+    try:
+        with open(path, "w") as f: f.write("folded" if folded else "open")
+    except Exception: pass
+
+
 def code_stamp():
     """When this file and statusline.py were last saved."""
     try: return tuple(os.stat(os.path.join(HERE, f)).st_mtime for f in ("side.py", "statusline.py"))
@@ -988,8 +997,7 @@ def main():
     copied_at = 0.0                                            # when a click last copied the session id
     prune_status()
     while True:
-        try: open(alive, "a").close(); os.utime(alive)       # heartbeat: the mod stops feeding once this goes quiet
-        except Exception: pass
+        beat(alive, folded)
         feed = read_feed(key) or {}
         term["id"] = feed.get("termId") or term["id"]
         if feed.get("closed") or is_gone(feed.get("pid")): leave()
