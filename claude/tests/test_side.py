@@ -460,6 +460,82 @@ class WaitingTests(unittest.TestCase):
         self.assertFalse(any(side.WAIT_SIGN in line for line in lines))
 
 
+class BackgroundTests(unittest.TestCase):
+    """A session titled ✳ whose turn ended with background work in flight (the mod's background file) draws as
+    working, not 💤."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for context in (patch.object(side, "FEED_DIR", tmp.name),
+                        patch.object(side, "CHARACTER_ICONS", False),
+                        patch.object(side.sl, "session_title", return_value="세션 T0"),
+                        patch.object(side.sl, "session_outputs", return_value=([], [], []))):
+            context.start()
+            self.addCleanup(context.stop)
+        self.folder = Path(tmp.name, "background")
+        self.folder.mkdir()
+
+    def run_on(self, term_id, pid):
+        path = self.folder / f"{pid}.json"
+        path.write_text(json.dumps({"termId": term_id, "pid": pid, "running": 1, "at": 1}))
+        return path
+
+    def test_only_the_named_terminal_of_a_live_process_works_in_the_background(self):
+        self.run_on("T1", os.getpid())
+        gone = self.run_on("T2", 4_000_000)
+        (self.folder / "9.json").write_text('{"termId": "T0", "pi')   # being written
+        rows = sessions("T0", "T1", "T2")
+        with patch.object(side, "is_gone", lambda pid: pid == 4_000_000):
+            side.mark_background(rows)
+        self.assertEqual([s["in_background"] for s in rows], [False, True, False])
+        self.assertFalse(gone.exists())                       # its process ended: cleared
+
+    def test_no_folder_means_no_background_work(self):
+        self.folder.rmdir()
+        rows = sessions("T0")
+        side.mark_background(rows)
+        self.assertFalse(rows[0]["in_background"])
+
+    def test_an_idle_title_with_background_work_draws_as_working(self):
+        row = sessions("T0")[0]                                # titled ✳
+        side.give_critters([row])
+        row["in_background"] = True
+        self.assertEqual(side.motion_state(row), "work")
+        self.assertEqual(side.badge(row), side.CRITTERS[0] + side.BUSY_SIGN)
+        self.assertEqual(side.badge(row, 3), side.fg(side.C["warn"]) + side.IDLE_MARK + side.R)   # no room: ✳, orange
+        self.assertIn("━━", side.under_line(row, 10))
+        self.assertEqual(side.vlen(side.under_line(row, 10)), 10)
+        self.assertNotEqual(side.title_look(row), side.fg(side.C["stat_label"]))   # not dimmed like a done one
+        row["in_background"] = False
+        self.assertEqual(side.motion_state(row), "sleep")
+        self.assertEqual(side.badge(row), side.CRITTERS[0] + side.IDLE_SIGN)
+        self.assertEqual(side.badge(row, 3), side.fg(side.C["dim"]) + side.IDLE_MARK + side.R)
+        self.assertNotIn("━━", side.under_line(row, 10))
+        self.assertEqual(side.title_look(row), side.fg(side.C["stat_label"]))
+
+    def test_a_wait_on_you_comes_before_background_work(self):
+        row = sessions("T0")[0]
+        side.give_critters([row])
+        row["in_background"] = row["is_waiting"] = True
+        self.assertEqual(side.motion_state(row), "permission")
+        self.assertEqual(side.badge(row), side.CRITTERS[0] + side.WAIT_SIGN)
+        self.assertIn("확인", side.under_line(row, 10))
+
+    def test_counts_take_background_work_as_working(self):
+        self.run_on("T1", os.getpid())
+        rows = sessions("T0", "T1", "T2")
+        side.give_critters(rows)
+        side.mark_waiting(rows)
+        side.mark_background(rows)
+        feed = dict(sessionId="demo", at=side.time.time() * 1000)
+        lines = side.frame(feed, 34, 40, rows, {})
+        head = next(line for line in lines if "세션" in line and side.BUSY_SIGN in line)
+        self.assertIn(f"{side.BUSY_SIGN} 1 · {side.IDLE_SIGN} 2", side.sl.ANSI.sub("", head))
+        self.assertTrue(any("━━" in line for line in lines))
+        self.assertTrue(all(side.vlen(line) <= 34 for line in lines))
+
+
 class RepoTests(unittest.TestCase):
     """The 세션 section groups sessions by the repository of their terminal's folder."""
 
