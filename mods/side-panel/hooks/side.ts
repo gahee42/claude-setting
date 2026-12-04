@@ -123,7 +123,7 @@ export function isSessionTerminal(wd: string, root: string, cwd: string): boolea
   return w !== '' && (w === clean(root) || w === clean(cwd) || clean(cwd).startsWith(`${w}/`))
 }
 
-/** The command the split runs; `key` names the feed. */
-export function sideCommand(home: string, key: string): string {
-  return `python3 "${home}/.claude/side.py" ${key}`
+/** The command the split runs; `key` names the feed. `isFolded`: side.py starts folded, as narrow as Ghostty lets it. */
+export function sideCommand(home: string, key: string, isFolded = false): string {
+  return `python3 "${home}/.claude/side.py" ${key}${isFolded ? ' --folded' : ''}`
 }
