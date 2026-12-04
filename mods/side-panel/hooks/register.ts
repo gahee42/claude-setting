@@ -2,8 +2,9 @@
 // A tall column of this session's info LEFT of Claude Code, top to bottom: title, session id,
 // artifacts, PRs, agents, background shells. Claude Code docks a mod's pane on the right only, so
 // the column is a terminal split. In Ghostty it opens by itself as a session starts (autoOpen),
-// or with /side: AppleScript splits this session's terminal, found by its tty, and hands the keys
-// back to Claude Code. Elsewhere /side copies the command to paste into a split.
+// folded in a terminal narrower than WIDE_COLUMNS, or with /side: AppleScript splits this
+// session's terminal, found by its tty, and hands the keys back to Claude Code. Elsewhere /side
+// copies the command to paste into a split.
 // The split runs ~/.claude/side.py (claude/side.py in this repo), which reads the feed this
 // mod writes every two seconds, ~/.claude/side/<key>.json, and touches <key>.alive while it
 // runs. The feed names the terminal the panel split from, so side.py can tell this session in
@@ -34,7 +35,7 @@ const FEED_MS = 2_000
 const GONE_MS = 15_000 // side.py's heartbeat stopped this long ago: the split was closed by hand
 const WAIT_MS = 5 * 60_000 // a pasted command that never started
 const AUTO_DELAY_MS = 1_500 // let Claude Code draw its first frame before the terminal narrows
-const MIN_COLUMNS = 110 // opened by itself only where Claude Code keeps 76 columns beside it
+const WIDE_COLUMNS = 110 // opened by itself narrower than this, it starts folded: 34 columns would leave Claude Code under 76
 
 // Change a tag when that value's fields change: a reload declines what an earlier version stored.
 // An optional field added keeps the tag, so a reload keeps an open panel.
@@ -101,7 +102,7 @@ export const register: Register = (on, options) => {
     if (!isInteractive) return { text: 'claude -p 실행에는 자기 터미널 창이 없어서 패널을 열지 않아요. 대화형 세션에서 /side 를 쓰세요.' }
     await update($, dismissed, () => false)
 
-    const opened = await openPanel($, home, { isPerson: e.origin.kind === 'composer', minColumns: 0, canCopy: true })
+    const opened = await openPanel($, home, { isPerson: e.origin.kind === 'composer', foldBelow: 0, canCopy: true })
     if (!opened) return { text: '패널을 열지 못했어요.' }
     if (opened.termId) return { text: '왼쪽에 세션 패널을 열었어요. /side 로 닫아요.' }
     const command = sideCommand(home, opened.key)
@@ -205,31 +206,37 @@ async function writeWaiting($: EngineInterface): Promise<void> {
   await $.fs.write(path, JSON.stringify(mark))
 }
 
-/** As a session starts, in Ghostty, wide enough, and not closed by the person earlier. */
+/** As a session starts, in Ghostty, and not closed by the person earlier; folded in a narrow terminal. */
 async function openByItself($: EngineInterface): Promise<void> {
   if ((await read($, open)) || (await read($, dismissed))) return
   if ((await $.env.get('TERM_PROGRAM')) !== 'ghostty') return
   const home = await $.env.get('HOME')
   if (!home) return
-  await openPanel($, home, { isPerson: false, minColumns: MIN_COLUMNS, canCopy: false })
+  await openPanel($, home, { isPerson: false, foldBelow: WIDE_COLUMNS, canCopy: false })
 }
 
 /**
  * In Ghostty, splits this session's terminal to the left running side.py, and starts its feed.
+ * side.py starts folded where this session's terminal is narrower than `foldBelow` columns.
  * Where no split can be made: with `canCopy` the feed starts for a command the caller copies
  * (`termId` ''), else nothing happens (null).
  */
 async function openPanel(
   $: EngineInterface,
   home: string,
-  how: { isPerson: boolean; minColumns: number; canCopy: boolean },
+  how: { isPerson: boolean; foldBelow: number; canCopy: boolean },
 ): Promise<Open | null> {
   let target = ''
+  let isFolded = false
   if ((await $.env.get('TERM_PROGRAM')) === 'ghostty') {
     const own = await ownTerminal($)
-    // Typed here, the focused terminal is this session's when it stands in the session's folder.
-    if (own) target = own.columns >= how.minColumns ? own.termId : ''
-    else if (how.isPerson) target = await focusedTerminal($)
+    if (own) {
+      target = own.termId
+      isFolded = own.columns < how.foldBelow
+    } else if (how.isPerson) {
+      // Typed here, the focused terminal is this session's when it stands in the session's folder.
+      target = await focusedTerminal($)
+    }
   }
   if (!target && !how.canCopy) return null
 
@@ -239,7 +246,7 @@ async function openPanel(
   if (!target) return opened
 
   const path = (await $.env.get('PATH')) ?? '/usr/bin:/bin'
-  const script = splitScript(target, sideCommand(home, opened.key), [`PATH=${path}`], home)
+  const script = splitScript(target, sideCommand(home, opened.key, isFolded), [`PATH=${path}`], home)
   const made = (await osascript($, script, 10_000)).trim()
   if (!made) return opened
   const placed = { ...opened, termId: made, sessionTermId: target }
