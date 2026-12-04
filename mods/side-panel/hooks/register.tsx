@@ -14,8 +14,8 @@
 // ~/.claude/side/waiting/<pid>.json naming its Ghostty terminal, and removes it once the wait ends,
 // so every open panel can mark this session apart from one that is only idle.
 // The panel draws what the status line shows (statusline.py keeps it for side.py), so while the panel
-// runs unfolded (<key>.alive is fresh and says "open") the status line under the prompt is hidden
-// (hideStatusLine); folded, closed or gone, the status line is back.
+// runs, folded or not (<key>.alive is fresh), the status line under the prompt is hidden
+// (hideStatusLine); closed or gone, the status line is back.
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionState } from 'claude-code'
@@ -39,7 +39,7 @@ const GONE_MS = 15_000 // side.py's heartbeat stopped this long ago: the split w
 const WAIT_MS = 5 * 60_000 // a pasted command that never started
 const AUTO_DELAY_MS = 1_500 // let Claude Code draw its first frame before the terminal narrows
 const WIDE_COLUMNS = 110 // opened by itself narrower than this, it starts folded: 34 columns would leave Claude Code under 76
-const SHOWN_MS = 5_000 // side.py's heartbeat (every second) is this fresh: the panel is on screen, drawing the status
+const SHOWN_MS = 5_000 // side.py's heartbeat (every second) is this fresh: the panel is on screen
 
 // Change a tag when that value's fields change: a reload declines what an earlier version stored.
 // An optional field added keeps the tag, so a reload keeps an open panel.
@@ -47,7 +47,7 @@ const open = atom({ plugin: 'side-panel', key: 'open' } as const, null, { shape:
 const tasks = atom({ plugin: 'side-panel', key: 'tasks' } as const, [], { shape: 'tasks-1' })
 // The person closed it (/side, or by hand): a reload or /clear doesn't open it again; /side does.
 const dismissed = atom({ plugin: 'side-panel', key: 'dismissed' } as const, false)
-// The panel is on screen and unfolded, drawing the status: the status line under the prompt steps aside.
+// The panel is on screen, folded or not: the status line under the prompt steps aside.
 const panelShowing = atom({ plugin: 'side-panel', key: 'panelShowing' } as const, false)
 
 type Extra = { ended?: true; closed?: true }
@@ -174,13 +174,11 @@ async function tick($: EngineInterface): Promise<void> {
     if (seen) await update($, dismissed, () => true)
     return markShowing($, false)
   }
-  // side.py writes "folded" or "open" into its heartbeat; an older one leaves it empty and draws no status.
-  const says = seen ? await $.fs.read(alive).catch(() => '') : ''
-  await markShowing($, now - seen <= SHOWN_MS && says.trim() === 'open')
+  await markShowing($, now - seen <= SHOWN_MS)
   await writeFeed($, home, current)
 }
 
-/** Whether the panel draws the status in place of the status line; the status line redraws only on a change. */
+/** Whether the panel is on screen in place of the status line; the status line redraws only on a change. */
 async function markShowing($: EngineInterface, isShowing: boolean): Promise<void> {
   if ((await read($, panelShowing)) !== isShowing) await update($, panelShowing, () => isShowing)
 }
