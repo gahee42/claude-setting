@@ -1,7 +1,7 @@
 {
   "name": "side-panel",
-  "version": "0.14.0",
-  "description": "/side 로 Claude Code 왼쪽에 세로로 긴 세션 패널을 연다(Ghostty 분할 창): 계정·제목·세션 ID·모델·브랜치·컨텍스트·비용·아티팩트·PR·에이전트·백그라운드 셸·사용량",
+  "version": "0.15.0",
+  "description": "/side 로 Claude Code 왼쪽에 세로로 긴 세션 패널을 연다(Ghostty 분할 창): 계정·제목·세션 ID·모델·브랜치·컨텍스트·비용·아티팩트·PR·에이전트·백그라운드 셸·사용량. 패널이 펼쳐져 있으면 입력창 아래 상태표를 숨긴다",
   "author": { "name": "gahee42" },
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -9,6 +9,12 @@
       "type": "boolean",
       "title": "세션을 열 때 왼쪽 패널도 열기",
       "description": "Ghostty 에서 세션이 시작될 때 왼쪽에 세션 패널을 연다. 터미널이 110칸보다 좁으면 접힌 띠로 연다. 손으로 닫은 세션에서는 다시 열지 않는다.",
+      "default": true
+    },
+    "hideStatusLine": {
+      "type": "boolean",
+      "title": "패널이 펼쳐져 있으면 상태표 숨기기",
+      "description": "패널이 모델 · 브랜치 · 컨텍스트 · 비용 · 사용량을 그리는 동안 입력창 아래 상태표를 숨긴다. 패널을 접거나 닫으면 상태표가 돌아온다.",
       "default": true
     }
   }
