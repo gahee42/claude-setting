@@ -14,6 +14,8 @@ declare module 'claude-code' {
       open: Shaped<Open | null>
       tasks: Shaped<Task[]>
       dismissed: boolean
+      /** The panel is on screen, folded or not: the status line under the prompt is hidden. */
+      panelShowing: boolean
     }
   }
 }

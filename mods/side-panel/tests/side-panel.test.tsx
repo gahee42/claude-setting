@@ -1,5 +1,6 @@
 import type { AgentInfo, On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
 
 import { asText, findOwnScript, isSessionTerminal, parseOwner, settleTasks, sideCommand, splitScript, trackShell } from '../hooks/side'
 
@@ -29,6 +30,7 @@ function world(on: On, m: Machine) {
   const splits: string[] = []
   const copied: string[] = []
   const lookups: string[] = [] // each title-marker lookup of this session's terminal
+  const mtimes: Record<string, number> = {}
   const clock = mock.clock(on, { now: 1_000_000 })
   mock.env(on, { HOME: '/Users/me', PATH: '/opt/homebrew/bin:/usr/bin', TERM_PROGRAM: 'ghostty', ...m.env })
   on('session.id', () => ({ value: ID }))
@@ -39,9 +41,12 @@ function world(on: On, m: Machine) {
   on('command.register', () => ({ value: { command: 'side' } }))
   on('fs.write', (_, e) => {
     files[e.path] = e.text
+    mtimes[e.path] = clock.now()
     return { value: undefined }
   })
   on('fs.exists', (_, e) => ({ value: e.path in files }))
+  on('fs.stat', (_, e) => ({ value: { kind: 'file', size: (files[e.path] ?? '').length, mtimeMs: mtimes[e.path] ?? 0, isLink: false, resolve: false } }))
+  on('fs.read', (_, e) => ({ value: files[e.path] ?? '' }))
   on('fs.remove', (_, e) => {
     delete files[e.path]
     return { value: undefined }
@@ -69,7 +74,33 @@ function world(on: On, m: Machine) {
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.state', (_, e) => ({ status: e.status }))
-  return { files, splits, copied, clock, lookups }
+  // The engine's own status line beneath the mod: the command's text.
+  on('ui.render', { component: 'StatusLine' }, ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>{e.props.text ?? ''}</Text>
+  })
+  /** side.py's heartbeat for the panel `key`, folded or not: the empty file touched now. */
+  const beat = (key: string) => {
+    files[`/Users/me/.claude/side/${key}.alive`] = ''
+    mtimes[`/Users/me/.claude/side/${key}.alive`] = clock.now()
+  }
+  return { files, splits, copied, clock, lookups, beat }
+}
+
+const STATUS_LINE = {
+  plugin: 'side-panel',
+  component: 'StatusLine',
+  requestId: 'status',
+  surface: 'terminal',
+  props: { text: 'Opus 5.5  ctx 16%', isManaged: false, isWorking: false, maxRows: 5, columns: 100 },
+} as const
+
+/** The status line under the prompt as drawn now: its text, or '' where the mod hid it. */
+async function statusLine($: Engine, isManaged = false): Promise<string> {
+  const ui = await $.ui.mount({ ...STATUS_LINE, props: { ...STATUS_LINE.props, isManaged } })
+  const text = (await ui.find({ type: 'Text', text: /ctx/ }))?.text ?? ''
+  await ui.unmount()
+  return text
 }
 
 const lastFeed = (files: Record<string, string>) => JSON.parse(Object.values(files).at(-1) ?? '{}') as Record<string, unknown>
@@ -265,4 +296,45 @@ test('outside Ghostty no waiting file is written', async ($, on) => {
   await $.session.start(START)
   await $.session.state(PROMPT)
   expect(files).toEqual({})
+})
+
+test('while the panel runs the status line steps aside; quiet or closed, it is back', async ($, on) => {
+  const { files, clock, beat } = world(on, {})
+  await $.session.start(START)
+  await clock.advance(1_500)
+  const { key } = lastFeed(files) as { key: string }
+  expect(await statusLine($)).toBe('Opus 5.5  ctx 16%') // opened, but side.py has not started yet
+
+  beat(key)
+  await clock.advance(2_000)
+  expect(await statusLine($)).toBe('')
+  expect(await statusLine($, true)).toBe('Opus 5.5  ctx 16%') // a managed status line is not ours to hide
+
+  await clock.advance(6_000) // side.py stopped beating: not on screen, though not yet given up for closed
+  expect(await statusLine($)).toBe('Opus 5.5  ctx 16%')
+
+  beat(key)
+  await clock.advance(2_000)
+  expect(await statusLine($)).toBe('')
+  await $.command.run(RUN_SIDE) // closed: back at once, before the next feed
+  expect(await statusLine($)).toBe('Opus 5.5  ctx 16%')
+})
+
+test('a panel opened folded in a narrow terminal hides the status line too', async ($, on) => {
+  const { files, splits, clock, beat } = world(on, { columns: 80 })
+  await $.session.start(START)
+  await clock.advance(1_500)
+  expect(splits[0]).toContain('--folded')
+  beat((lastFeed(files) as { key: string }).key)
+  await clock.advance(2_000)
+  expect(await statusLine($)).toBe('')
+})
+
+test('with hideStatusLine off the status line stays beside an open panel', { options: { hideStatusLine: false } }, async ($, on) => {
+  const { files, clock, beat } = world(on, {})
+  await $.session.start(START)
+  await clock.advance(1_500)
+  beat((lastFeed(files) as { key: string }).key)
+  await clock.advance(2_000)
+  expect(await statusLine($)).toBe('Opus 5.5  ctx 16%')
 })
