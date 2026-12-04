@@ -376,6 +376,35 @@ def character_image(name):
     return ""
 
 
+MOTION_STATES = ("work", "sleep", "wait", "permission")
+MOTION_FPS = 16
+
+
+def motion_state(session):
+    if session.get("is_waiting"):
+        return "wait" if session.get("is_choosing") else "permission"
+    return "sleep" if session["mark"] == IDLE_MARK else "work"
+
+
+@functools.cache
+def motion_sheet(name, state):
+    """Fixed-height Retina frames in a PNG atlas. Read clip geometry once per state."""
+    if name not in CHARACTERS or state not in MOTION_STATES: return None
+    folder = os.path.join(HERE, "assets", "chiikawa", "motion", name)
+    try:
+        with open(os.path.join(folder, "clips.json"), encoding="utf-8") as file:
+            count, cols = json.load(file)[state]
+        if not (isinstance(count, int) and isinstance(cols, int) and 1 <= cols <= count <= 512): return None
+        rows = (count + cols - 1) // cols
+        with open(os.path.join(folder, state + ".png"), "rb") as file: data = file.read()
+        if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n": return None
+        width, height = struct.unpack(">II", data[16:24])
+        if not width or not height or width % cols or height % rows: return None
+        image_id = 531000 + CHARACTERS.index(name) * len(MOTION_STATES) + MOTION_STATES.index(state)
+        return image_id, base64.b64encode(data).decode("ascii"), width // cols, height // rows, count, cols
+    except (OSError, ValueError, TypeError, KeyError): return None
+
+
 def cell_pixels():
     """(width, height) of one terminal cell in pixels; (1, 2) where the terminal does not say."""
     try:
@@ -396,40 +425,39 @@ def picture_size(name):
     except Exception: return 1, 1
 
 
-def picture_box(name, cols, lines):
+def picture_box(name, cols, lines, *, frame_size=None):
     """The columns and lines a character's picture takes inside `cols` x `lines` cells, keeping its shape."""
-    w, h = picture_size(name)
+    w, h = frame_size or picture_size(name)
     cw, ch = cell_pixels()
     scale = min(cols * cw / max(1, w), lines * ch / max(1, h))
     return max(1, min(cols, round(w * scale / cw))), max(1, min(lines, round(h * scale / ch)))
 
 
-def portrait_layer(portraits, uploaded):
-    """Place pictures after the text so its erase-line commands cannot erase them. Keep pixel data in
-    the terminal, clear old placements on every redraw (including folding and shorter lists), and never
-    move the text cursor or request replies. Source rectangles frame faces and omit printed names.
-    `portraits` contains only visible image positions: (zero-based line, one-based column, name), and after
-    them the columns and lines the picture takes where it is not 2 by 1.
-    Kitty graphics protocol: https://sw.kovidgoyal.net/kitty/graphics-protocol/
-    """
-    out = ["\033_Ga=d,d=a,q=2;\033\\", "\0337"]
+def portrait_layer(portraits, uploaded, tick=0, motion_only=False):
+    """A layout change replaces all placements. A motion tick only replaces visible animated placements."""
+    out = [] if motion_only else ["\033_Ga=d,d=a,q=2;\033\\"]
     for placement, (line, column, name, *size) in enumerate(portraits, 1):
-        cols, lines = size or (2, 1)
-        data = character_image(name)
-        if not data: continue
-        image_id = 530000 + CHARACTERS.index(name)
+        cols, lines = size[:2] or (2, 1)
+        if len(size) == 3:
+            image_id, data, width, height, count, columns = motion_sheet(name, size[2])
+            row, col = divmod(tick % count, columns)
+            crop = (col * width, row * height, width, height)
+        else:
+            if motion_only: continue
+            data = character_image(name)
+            if not data: continue
+            image_id = 530000 + CHARACTERS.index(name)
+            crop = CHARACTER_CROPS.get(name)
         if image_id not in uploaded:
             for offset in range(0, len(data), 4096):
                 chunk = data[offset:offset + 4096]
                 keys = f"a=t,f=100,i={image_id},q=2," if offset == 0 else ""
                 out.append(f"\033_G{keys}m={int(offset + 4096 < len(data))};{chunk}\033\\")
             uploaded.add(image_id)
-        crop = CHARACTER_CROPS.get(name)
         area = ",".join(f"{key}={value}" for key, value in zip("xywh", crop)) + "," if crop else ""
         out.append(f"\033[{line + 1};{column}H"
                    f"\033_Ga=p,i={image_id},p={placement},c={cols},r={lines},{area}C=1,q=2;\033\\")
-    out.append("\0338")
-    return "".join(out)
+    return "\0337" + "".join(out) + "\0338" if out else ""
 
 
 def mark_waiting(sessions):
@@ -550,9 +578,12 @@ def grid(sessions, width, room, targets, top, hover, portraits=None):
             for j, s in enumerate(cells):
                 face = [""] * (tall - 2)
                 if big and s.get("portrait"):
-                    cols, height = picture_box(s["portrait"], box_cols, box_lines)
+                    state = s.get("motion")
+                    sheet = motion_sheet(s["portrait"], state) if state else None
+                    animation = (state,) if sheet else ()
+                    cols, height = picture_box(s["portrait"], box_cols, box_lines, frame_size=sheet[2:4] if sheet else None)
                     portraits.append((top + len(out) + (box_lines - height) // 2, 4 + j * cell + (cell - cols) // 2,
-                                      s["portrait"], cols, height))
+                                      s["portrait"], cols, height, *animation))
                 elif s.get("portrait"):
                     face[0] = "  "
                     portraits.append((top + len(out), 4 + j * cell + (cell - 2) // 2, s["portrait"]))
@@ -1006,6 +1037,8 @@ def main():
         if sessions is not None:
             give_critters(sessions)
             mark_waiting(sessions)
+            for session in sessions:
+                session["motion"] = motion_state(session)
             sessions = group_repos(own_first(sessions, terms, feed, sl.session_title(feed.get("sessionId") or "")))
         targets, portraits = {}, []
         if folded and sessions is not None: lines = strip(feed, max(1, cols), max(1, rows), sessions, targets, portraits)
@@ -1013,8 +1046,10 @@ def main():
                             time.time() - copied_at < COPIED_HOLD)
         text = "\033[H" + "\n".join(line + "\033[K" for line in lines) + "\033[J"
         snapshot = (text, tuple(portraits))
+        animated = any(len(p) == 6 for p in portraits)
+        tick = int(time.monotonic() * MOTION_FPS)
         if snapshot != last or redraw["force"]:
-            pictures = portrait_layer(portraits, uploaded) if in_ghostty else ""
+            pictures = portrait_layer(portraits, uploaded, tick) if in_ghostty else ""
             sys.stdout.write("\033[?2026h" + text + pictures + "\033[?2026l"); sys.stdout.flush()
             last, redraw["force"] = snapshot, False
         if feed.get("ended"):
@@ -1028,6 +1063,13 @@ def main():
                          + (["--fitted"] if fitted else []) + (["--folded"] if folded else []))
         until = time.time() + TICK                             # till the next redraw, answer the mouse as it comes
         while (wait := until - time.time()) > 0:
+            if animated:
+                clock = time.monotonic() * MOTION_FPS
+                if int(clock) != tick:
+                    tick = int(clock)
+                    sys.stdout.write(portrait_layer(portraits, uploaded, tick, motion_only=True))
+                    sys.stdout.flush()
+                wait = min(wait, (tick + 1 - clock) / MOTION_FPS)
             for kind, x, y in mouse(wait, pending):
                 action = hit(targets, x, y - 1)
                 if kind == "move":
