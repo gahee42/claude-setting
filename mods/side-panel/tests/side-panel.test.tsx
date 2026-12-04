@@ -79,9 +79,9 @@ function world(on: On, m: Machine) {
     const { Text } = $.ui.resolve(e)
     return <Text>{e.props.text ?? ''}</Text>
   })
-  /** side.py's heartbeat for the panel `key`: written now, saying "open" or "folded" ("" before 0.15). */
-  const beat = (key: string, says: string) => {
-    files[`/Users/me/.claude/side/${key}.alive`] = says
+  /** side.py's heartbeat for the panel `key`, folded or not: the empty file touched now. */
+  const beat = (key: string) => {
+    files[`/Users/me/.claude/side/${key}.alive`] = ''
     mtimes[`/Users/me/.claude/side/${key}.alive`] = clock.now()
   }
   return { files, splits, copied, clock, lookups, beat }
@@ -298,49 +298,43 @@ test('outside Ghostty no waiting file is written', async ($, on) => {
   expect(files).toEqual({})
 })
 
-test('while the panel runs unfolded the status line steps aside; folded, quiet or closed, it is back', async ($, on) => {
+test('while the panel runs the status line steps aside; quiet or closed, it is back', async ($, on) => {
   const { files, clock, beat } = world(on, {})
   await $.session.start(START)
   await clock.advance(1_500)
   const { key } = lastFeed(files) as { key: string }
-  expect(await statusLine($)).toBe('Opus 5.5  ctx 16%') // opened, but side.py has not drawn yet
+  expect(await statusLine($)).toBe('Opus 5.5  ctx 16%') // opened, but side.py has not started yet
 
-  beat(key, 'open')
+  beat(key)
   await clock.advance(2_000)
   expect(await statusLine($)).toBe('')
   expect(await statusLine($, true)).toBe('Opus 5.5  ctx 16%') // a managed status line is not ours to hide
 
-  beat(key, 'folded')
-  await clock.advance(2_000)
-  expect(await statusLine($)).toBe('Opus 5.5  ctx 16%')
-
-  beat(key, 'open')
-  await clock.advance(2_000)
-  expect(await statusLine($)).toBe('')
   await clock.advance(6_000) // side.py stopped beating: not on screen, though not yet given up for closed
   expect(await statusLine($)).toBe('Opus 5.5  ctx 16%')
 
-  beat(key, 'open')
+  beat(key)
   await clock.advance(2_000)
   expect(await statusLine($)).toBe('')
   await $.command.run(RUN_SIDE) // closed: back at once, before the next feed
   expect(await statusLine($)).toBe('Opus 5.5  ctx 16%')
 })
 
-test('a panel from before 0.15, whose heartbeat says nothing, draws no status: the status line stays', async ($, on) => {
-  const { files, clock, beat } = world(on, {})
+test('a panel opened folded in a narrow terminal hides the status line too', async ($, on) => {
+  const { files, splits, clock, beat } = world(on, { columns: 80 })
   await $.session.start(START)
   await clock.advance(1_500)
-  beat((lastFeed(files) as { key: string }).key, '')
+  expect(splits[0]).toContain('--folded')
+  beat((lastFeed(files) as { key: string }).key)
   await clock.advance(2_000)
-  expect(await statusLine($)).toBe('Opus 5.5  ctx 16%')
+  expect(await statusLine($)).toBe('')
 })
 
 test('with hideStatusLine off the status line stays beside an open panel', { options: { hideStatusLine: false } }, async ($, on) => {
   const { files, clock, beat } = world(on, {})
   await $.session.start(START)
   await clock.advance(1_500)
-  beat((lastFeed(files) as { key: string }).key, 'open')
+  beat((lastFeed(files) as { key: string }).key)
   await clock.advance(2_000)
   expect(await statusLine($)).toBe('Opus 5.5  ctx 16%')
 })
