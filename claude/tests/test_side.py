@@ -133,7 +133,7 @@ class CharacterTests(unittest.TestCase):
         row = sessions("T0")[0]
         side.give_critters([row])
         row["motion"] = "work"
-        sheet = (531000, side.character_image("chiikawa"), 64, 3)
+        sheet = (531000, side.character_image("chiikawa"), 246, 192, 3, 2)
         with patch.object(side, "motion_sheet", return_value=sheet):
             portraits = []
             side.grid([row], 34, 13, {}, 0, None, portraits)
@@ -141,12 +141,13 @@ class CharacterTests(unittest.TestCase):
             uploaded = set()
             first = side.portrait_layer(portraits, uploaded)
             self.assertIn("a=t,", first)
-            self.assertIn("x=0,y=0,w=64,h=64", first)
+            self.assertIn("x=0,y=0,w=246,h=192", first)
             advance = side.portrait_layer(portraits, uploaded, 1, motion_only=True)
+            self.assertIn("x=0,y=192,w=246,h=192", side.portrait_layer(portraits, uploaded, 2, motion_only=True))
             self.assertNotIn("a=t,", advance)
             self.assertNotIn("a=d,", advance)
-            self.assertIn("x=64,y=0,w=64,h=64", advance)
-            self.assertIn("x=0,y=0,w=64,h=64", side.portrait_layer(portraits, uploaded, 3, motion_only=True))
+            self.assertIn("x=246,y=0,w=246,h=192", advance)
+            self.assertIn("x=0,y=0,w=246,h=192", side.portrait_layer(portraits, uploaded, 3, motion_only=True))
             self.assertEqual(side.portrait_layer([(0, 3, "chiikawa")], uploaded, 1, motion_only=True), "")
         with patch.object(side, "motion_sheet", return_value=None):
             fallback = []
