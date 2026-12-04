@@ -388,17 +388,21 @@ def motion_state(session):
 
 @functools.cache
 def motion_sheet(name, state):
-    """One horizontal strip of square PNG frames, played left to right at MOTION_FPS."""
+    """Fixed-height Retina frames in a PNG atlas. Read clip geometry once per state."""
     if name not in CHARACTERS or state not in MOTION_STATES: return None
-    path = os.path.join(HERE, "assets", "chiikawa", "motion", name, state + ".png")
+    folder = os.path.join(HERE, "assets", "chiikawa", "motion", name)
     try:
-        with open(path, "rb") as file: data = file.read()
+        with open(os.path.join(folder, "clips.json"), encoding="utf-8") as file:
+            count, cols = json.load(file)[state]
+        if not (isinstance(count, int) and isinstance(cols, int) and 1 <= cols <= count <= 512): return None
+        rows = (count + cols - 1) // cols
+        with open(os.path.join(folder, state + ".png"), "rb") as file: data = file.read()
         if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n": return None
-        width, edge = struct.unpack(">II", data[16:24])
-        if not edge or width % edge or width <= edge: return None
+        width, height = struct.unpack(">II", data[16:24])
+        if not width or not height or width % cols or height % rows: return None
         image_id = 531000 + CHARACTERS.index(name) * len(MOTION_STATES) + MOTION_STATES.index(state)
-        return image_id, base64.b64encode(data).decode("ascii"), edge, width // edge
-    except OSError: return None
+        return image_id, base64.b64encode(data).decode("ascii"), width // cols, height // rows, count, cols
+    except (OSError, ValueError, TypeError, KeyError): return None
 
 
 def cell_pixels():
@@ -421,9 +425,9 @@ def picture_size(name):
     except Exception: return 1, 1
 
 
-def picture_box(name, cols, lines, *, square=False):
+def picture_box(name, cols, lines, *, frame_size=None):
     """The columns and lines a character's picture takes inside `cols` x `lines` cells, keeping its shape."""
-    w, h = (1, 1) if square else picture_size(name)
+    w, h = frame_size or picture_size(name)
     cw, ch = cell_pixels()
     scale = min(cols * cw / max(1, w), lines * ch / max(1, h))
     return max(1, min(cols, round(w * scale / cw))), max(1, min(lines, round(h * scale / ch)))
@@ -435,8 +439,9 @@ def portrait_layer(portraits, uploaded, tick=0, motion_only=False):
     for placement, (line, column, name, *size) in enumerate(portraits, 1):
         cols, lines = size[:2] or (2, 1)
         if len(size) == 3:
-            image_id, data, edge, count = motion_sheet(name, size[2])
-            crop = (tick % count * edge, 0, edge, edge)
+            image_id, data, width, height, count, columns = motion_sheet(name, size[2])
+            row, col = divmod(tick % count, columns)
+            crop = (col * width, row * height, width, height)
         else:
             if motion_only: continue
             data = character_image(name)
@@ -574,8 +579,9 @@ def grid(sessions, width, room, targets, top, hover, portraits=None):
                 face = [""] * (tall - 2)
                 if big and s.get("portrait"):
                     state = s.get("motion")
-                    animation = (state,) if state and motion_sheet(s["portrait"], state) else ()
-                    cols, height = picture_box(s["portrait"], box_cols, box_lines, square=bool(animation))
+                    sheet = motion_sheet(s["portrait"], state) if state else None
+                    animation = (state,) if sheet else ()
+                    cols, height = picture_box(s["portrait"], box_cols, box_lines, frame_size=sheet[2:4] if sheet else None)
                     portraits.append((top + len(out) + (box_lines - height) // 2, 4 + j * cell + (cell - cols) // 2,
                                       s["portrait"], cols, height, *animation))
                 elif s.get("portrait"):
