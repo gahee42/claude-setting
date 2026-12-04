@@ -65,6 +65,11 @@ let heard: SessionState | undefined
 let isInteractive = false
 // The waiting file's writes and removals, one after another, so the last state wins.
 let waitSync: Promise<void> = Promise.resolve()
+// The feed's writes and the open panel's changes, one after another: a write every FEED_MS that was under way
+// can't land after /side or the session's end wrote `closed` or `ended`, which the panel would then miss.
+let feedSync: Promise<unknown> = Promise.resolve()
+// A feed write is queued or under way: the next FEED_MS adds none behind it.
+let isTicking = false
 
 export const register: Register = (on, options) => {
   const autoOpen = options.autoOpen !== false
@@ -80,7 +85,13 @@ export const register: Register = (on, options) => {
     const started = await next(e)
     await $.command.register({ name: 'side', description: '왼쪽에 세로로 긴 세션 패널을 열거나 닫는다' })
     $.clock.every(FEED_MS, () => {
-      void tick($)
+      if (isTicking) return
+      isTicking = true
+      void inTurn(() =>
+        tick($).finally(() => {
+          isTicking = false
+        }),
+      )
     })
     if (autoOpen && e.isInteractive && e.surface === 'terminal') {
       $.clock.after(AUTO_DELAY_MS, () => {
@@ -103,14 +114,7 @@ export const register: Register = (on, options) => {
     const home = await $.env.get('HOME')
     if (!home) return { text: 'HOME 을 몰라서 패널을 열 수 없어요.' }
 
-    const current = await read($, open)
-    if (current) {
-      await writeFeed($, home, current, { closed: true })
-      await update($, open, () => null)
-      await update($, dismissed, () => true)
-      await markShowing($, false)
-      return { text: '세션 패널을 닫았어요. /side 로 다시 열어요.' }
-    }
+    if (await inTurn(() => closePanel($, home))) return { text: '세션 패널을 닫았어요. /side 로 다시 열어요.' }
     // A headless run has no terminal of its own: the tty lookup finds the session that started it and
     // would split that one, and the run ends without the feed's end written, so the split waits out QUIET.
     if (!isInteractive) return { text: 'claude -p 실행에는 자기 터미널 창이 없어서 패널을 열지 않아요. 대화형 세션에서 /side 를 쓰세요.' }
@@ -126,14 +130,7 @@ export const register: Register = (on, options) => {
   })
 
   on('session.end', async ($, e, next) => {
-    const current = await read($, open)
-    if (current && e.reason === 'clear') carried = current
-    else if (current) {
-      const home = await $.env.get('HOME')
-      if (home) await writeFeed($, home, current, { ended: true })
-      await update($, open, () => null)
-      await markShowing($, false)
-    }
+    await inTurn(() => endPanel($, e.reason === 'clear'))
     return next(e)
   })
 
@@ -152,6 +149,38 @@ export const register: Register = (on, options) => {
     await update($, tasks, list => settleTasks(list, inFlight))
     return next(e)
   })
+}
+
+/** Runs `step` once the feed's earlier writes and changes are done; resolves with what it gives. */
+function inTurn<T>(step: () => Promise<T>): Promise<T> {
+  const run = feedSync.then(step)
+  feedSync = run.catch(() => undefined)
+  return run
+}
+
+/** Closes the open panel, if there is one (true): its feed says so, and a reload leaves it closed. */
+async function closePanel($: EngineInterface, home: string): Promise<boolean> {
+  const current = await read($, open)
+  if (!current) return false
+  await writeFeed($, home, current, { closed: true })
+  await update($, open, () => null)
+  await update($, dismissed, () => true)
+  await markShowing($, false)
+  return true
+}
+
+/** As the session ends: a /clear carries the panel to the next session; any other end tells it to close. */
+async function endPanel($: EngineInterface, isClear: boolean): Promise<void> {
+  const current = await read($, open)
+  if (!current) return
+  if (isClear) {
+    carried = current
+    return
+  }
+  const home = await $.env.get('HOME')
+  if (home) await writeFeed($, home, current, { ended: true })
+  await update($, open, () => null)
+  await markShowing($, false)
 }
 
 async function tick($: EngineInterface): Promise<void> {
