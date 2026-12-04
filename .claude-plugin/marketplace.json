@@ -21,7 +21,7 @@
     {
       "name": "side-panel",
       "source": "./mods/side-panel",
-      "description": "/side 로 Claude Code 왼쪽에 세로로 긴 세션 패널을 연다(Ghostty 분할 창): 계정·제목·세션 ID·모델·브랜치·컨텍스트·비용·아티팩트·PR·에이전트·백그라운드 셸·사용량. 패널이 펼쳐져 있으면 입력창 아래 상태표를 숨긴다"
+      "description": "/side 로 Claude Code 왼쪽에 세로로 긴 세션 패널을 연다(Ghostty 분할 창): 계정·제목·세션 ID·모델·브랜치·컨텍스트·비용·아티팩트·PR·에이전트·백그라운드 셸·사용량. 패널이 열려 있으면 접혀 있어도 입력창 아래 상태표를 숨긴다"
     }
   ]
 }
