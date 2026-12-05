@@ -816,6 +816,39 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(account_email(), "", text)
 
 
+class TitleTests(unittest.TestCase):
+    """The title on top: session-title.py's once the first turn ends, till then this session's Ghostty title."""
+
+    def setUp(self):
+        for context in (patch.object(side.sl, "session_outputs", return_value=([], [], [])),
+                        patch.dict(os.environ, TERM_PROGRAM="ghostty")):
+            context.start()
+            self.addCleanup(context.stop)
+        self.feed = dict(sessionId="0123abcd-4567", at=side.time.time() * 1000)
+
+    def top(self, rows, saved=""):
+        with patch.object(side.sl, "session_title", return_value=saved):
+            lines = side.frame(self.feed, 34, 40, rows, {})
+        return side.sl.ANSI.sub("", lines[0])
+
+    def here(self, title):
+        rows = sessions("T0", "T1")
+        rows[1]["title"], rows[1]["is_here"] = title, True
+        return rows
+
+    def test_before_the_hook_writes_one_the_terminal_title_stands_in(self):
+        self.assertIn("메뉴 아이콘", self.top(self.here("메뉴 아이콘")))
+
+    def test_the_hooks_title_wins_once_written(self):
+        self.assertIn("훅 제목", self.top(self.here("메뉴 아이콘"), saved="훅 제목"))
+        self.assertNotIn("메뉴 아이콘", self.top(self.here("메뉴 아이콘"), saved="훅 제목"))
+
+    def test_no_title_yet_when_claude_code_has_not_named_it_or_the_session_is_not_found(self):
+        self.assertIn("제목 아직 없음", self.top(self.here(side.UNNAMED)))
+        self.assertIn("제목 아직 없음", self.top(sessions("T0", "T1")))   # no is_here: another session's title is not ours
+        self.assertIn("제목 아직 없음", self.top(None))                    # outside Ghostty
+
+
 class CopySidTests(unittest.TestCase):
     """A click on the session id pill copies the whole id; the pill shows its first 8 characters."""
 
