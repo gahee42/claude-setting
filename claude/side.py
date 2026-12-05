@@ -6,7 +6,9 @@ The side-panel mod's /side opens it (Ghostty: a split to the left, sized to WIDT
 <key> names the feed the mod keeps at ~/.claude/side/<key>.json: the session id, its transcript, the
 Ghostty terminal id of this split, the session's Claude Code pid, and the agents and background tasks
 the engine lists. The
-title, artifacts, PRs and skills come from statusline.py's own readers and caches, so the two agree.
+title, artifacts, PRs and skills come from statusline.py's own readers and caches, so the two agree. Until
+session-title.py writes the title, once the first turn ends, the title is this session's Ghostty title
+(Claude Code names it soon after the first prompt).
 The top line is the email of the Claude account logged in on this machine (ACCOUNT_LINE), from ACCOUNT_FILE.
 Under the session id, what the status line showed for this session: the model and effort with the cost and time,
 the repository and branch, and the context window's gauge; above the 세션 section, 사용량, the 5h, 7d and per-model
@@ -58,6 +60,7 @@ FIGURE_FG = 252           # the cost, the time, and the labels before a gauge
 COST_FG, TIME_FG = 179, 110   # the icons before the cost and the time
 SESSIONS_EVERY = 2        # seconds between asking Ghostty for its terminals (the open panels share one answer)
 IDLE_MARK = "\u2733"      # ✳ the mark Claude Code puts before its title while it waits for you
+UNNAMED = "Claude Code"   # the terminal title Claude Code shows before it names the session
 # the critter before each session in the 세션 list: handed out in this order as sessions show up, kept till the
 # session closes, and from the start again past the last. [] puts back Claude Code's own marks (✳, spinner)
 CRITTERS = "🐻 🐰 🐱 🐶 🐹 🐥 🐼 🐨 🦊 🐸 🐧 🐯 🦁 🐷 🐮 🐵 🐭 🦄 🦦 🦝 🦔 🐙 🐳 🦉 🐢".split()
@@ -332,6 +335,13 @@ def own_first(sessions, terms, feed, own_title):
     if len(found) != 1: return sessions
     found[0]["is_here"] = True
     return found + [s for s in sessions if s is not found[0]]
+
+
+def terminal_title(sessions):
+    """The Ghostty title of this panel's own session (own_first marks it), "" for none. Claude Code names its
+    terminal soon after the first prompt; session-title.py's title comes only once the first turn ends."""
+    here = next((s for s in sessions or [] if s.get("is_here")), None)
+    return "" if not here or here["title"] == UNNAMED else here["title"]
 
 
 def give_critters(sessions):
@@ -863,8 +873,7 @@ def frame(feed, width, rows, sessions=None, targets=None, hover=None, portraits=
         out.append(f"{fg(C['stat_label'])}{cut(text, width)}{R}")
     if not sid:
         return out + [f"{fg(C['dim'])}세션 정보를 기다리는 중…{R}"]
-    own = sl.session_title(sid)                                # kept: `title` is reused below
-    title = own or "(제목 아직 없음)"
+    title = sl.session_title(sid) or terminal_title(sessions) or "(제목 아직 없음)"
     for line in wrap(f"{ICON['title']} {title}" if sl.RIGHT_ICONS else title, width, 3):
         out.append(f"\033[1m{fg(C['title_fg'])}{line}{R}")
     pill = render([(C["model_bg"], C["model_fg"], (f"{ICON['sid']} " if sl.RIGHT_ICONS else "sid ") + sid[:8])])
