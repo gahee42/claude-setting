@@ -40,79 +40,151 @@ function trim(list: readonly Task[]): Task[] {
   return list.filter(t => t.isRunning || done.includes(t))
 }
 
-/** An AppleScript string literal. */
-export function asText(s: string): string {
-  return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+/** A JavaScript string literal, for the scripts below (osascript -l JavaScript). */
+export function jsText(s: string): string {
+  return JSON.stringify(s)
+}
+
+/**
+ * The start of every script below: Apple events sent to the Ghostty app with process id `pid`, the one this
+ * session runs in. A script addressed by name (`tell application "Ghostty"`, even `Application(pid)` in
+ * JavaScript) reaches whichever Ghostty macOS picks: a second one (a check run with `ghostty -e …`, left with
+ * no window) answers with no terminals, so no panel opens and side.py lists no sessions. Only where the pid
+ * is unknown (0) do they go by Ghostty's bundle id. claude/side.py starts its scripts with the same helpers.
+ * The codes are Ghostty's own, from Ghostty.app/Contents/Resources/Ghostty.sdef.
+ */
+export function ghosttyJs(pid = 0): string {
+  return [
+    "ObjC.import('Foundation')",
+    'const D = $.NSAppleEventDescriptor',
+    'const code = s => [...s].reduce((n, c) => n * 256 + c.charCodeAt(0), 0)',
+    `const TARGET = ${pid > 1 ? `D.descriptorWithProcessIdentifier(${pid})` : "D.descriptorWithBundleIdentifier('com.mitchellh.ghostty')"}`,
+    'function obj(want, from, form, seld) {',
+    '  const r = D.recordDescriptor',
+    "  r.setDescriptorForKeyword(D.descriptorWithTypeCode(code(want)), code('want'))",
+    "  r.setDescriptorForKeyword(from || D.nullDescriptor, code('from'))",
+    "  r.setDescriptorForKeyword(D.descriptorWithEnumCode(code(form)), code('form'))",
+    "  r.setDescriptorForKeyword(seld, code('seld'))",
+    "  return r.coerceToDescriptorType(code('obj '))",
+    '}',
+    "const ALL = D.descriptorWithDescriptorTypeData(code('abso'), D.descriptorWithTypeCode(code('all ')).data)",
+    "const every = (cls, from) => obj(cls, from, 'indx', ALL)",
+    "const prop = (p, of) => obj('prop', of, 'prop', D.descriptorWithTypeCode(code(p)))",
+    "const terminal = id => obj('Gtrm', null, 'ID  ', D.descriptorWithString(id))",
+    'function send(event, direct, params) {',
+    '  const ev = D.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(',
+    '    code(event.slice(0, 4)), code(event.slice(4)), TARGET, -1, 0)',
+    "  if (direct) ev.setParamDescriptorForKeyword(direct, code('----'))",
+    '  for (const k in params || {}) ev.setParamDescriptorForKeyword(params[k], code(k))',
+    '  const reply = ev.sendEventWithOptionsTimeoutError(0x13, 5, Ref()) // wait for the reply, never interact',
+    "  if (reply.isNil()) throw new Error('no reply')",
+    "  const errn = reply.paramDescriptorForKeyword(code('errn'))",
+    "  if (!errn.isNil() && errn.int32Value) throw new Error('Ghostty error ' + errn.int32Value)",
+    "  return reply.paramDescriptorForKeyword(code('----'))",
+    '}',
+    'function value(d) {',
+    "  if (d.isNil()) return ''",
+    '  const t = d.descriptorType',
+    "  if (t === code('list')) {",
+    '    const out = []',
+    '    for (let i = 1; i <= d.numberOfItems; i++) out.push(value(d.descriptorAtIndex(i)))',
+    '    return out',
+    '  }',
+    "  if (t === code('true') || t === code('fals') || t === code('bool')) return d.booleanValue",
+    "  if (t === code('type')) return '' // missing value",
+    '  const s = d.stringValue',
+    "  return s.isNil() ? '' : ObjC.unwrap(s)",
+    '}',
+    "const get = of => value(send('coregetd', of))",
+  ].join('\n')
 }
 
 /**
  * This session's Claude Code process, the first of the caller's ancestors that has a tty (the
- * commands it runs have none): prints its tty and pid, `ttys003 81806`.
+ * commands it runs have none), and the Ghostty app above it: prints the tty, the pid and Ghostty's
+ * pid, `ttys003 81806 495`; without the last where no Ghostty is above it (tmux, another terminal).
  */
-export const TTY_SH =
-  'p=$PPID; for i in 1 2 3 4 5 6; do t=$(ps -o tty= -p "$p" | tr -d " "); ' +
-  'case "$t" in ttys*) echo "$t $p"; exit 0;; esac; p=$(ps -o ppid= -p "$p" | tr -d " "); done; exit 1'
+export const TTY_SH = [
+  'p=$PPID; o=""',
+  'for i in 1 2 3 4 5 6 7 8 9 10 11 12; do',
+  '  case "$p" in ""|0|1) break;; esac',
+  '  [ -n "$o" ] || { t=$(ps -o tty= -p "$p" | tr -d " "); case "$t" in ttys*) o="$t $p";; esac; }',
+  '  [ -n "$o" ] && case "$(ps -o comm= -p "$p")" in */MacOS/ghostty) echo "$o $p"; exit 0;; esac',
+  '  p=$(ps -o ppid= -p "$p" | tr -d " ")',
+  'done',
+  '[ -n "$o" ] && echo "$o" && exit 0',
+  'exit 1',
+].join('\n')
 
 /** What TTY_SH printed, or null. */
-export function parseOwner(text: string): { tty: string; pid: number } | null {
-  const [tty = '', pid = ''] = text.trim().split(/\s+/)
-  return /^ttys\d+$/.test(tty) && /^\d+$/.test(pid) ? { tty, pid: Number(pid) } : null
+export function parseOwner(text: string): { tty: string; pid: number; ghostty?: number } | null {
+  const [tty = '', pid = '', ghostty = ''] = text.trim().split(/\s+/)
+  if (!/^ttys\d+$/.test(tty) || !/^\d+$/.test(pid)) return null
+  return /^\d+$/.test(ghostty) ? { tty, pid: Number(pid), ghostty: Number(ghostty) } : { tty, pid: Number(pid) }
 }
 
 /**
- * Finds the Ghostty terminal drawn on `tty`, focused or not: titles it `marker` for a moment,
+ * Finds the terminal of Ghostty `pid` drawn on `tty`, focused or not: titles it `marker` for a moment,
  * asks Ghostty which terminal has that title, then gives the terminal its title back. Prints the
  * terminal's id, or nothing.
  */
-export function findOwnScript(tty: string, marker: string): string {
-  const title = (of: string) => String.raw`do shell script "printf '\\033]2;%s\\007' " & quoted form of ` + `${of} & " > /dev/${tty}"`
+export function findOwnScript(pid: number | undefined, tty: string, marker: string): string {
   return [
-    `set marker to ${asText(marker)}`,
-    'tell application "Ghostty"',
-    '  set allIds to id of every terminal',
-    '  set allNames to name of every terminal',
-    'end tell',
-    title('marker'),
-    'set myId to ""',
-    'repeat 6 times',
-    '  tell application "Ghostty" to set found to id of every terminal whose name is marker',
-    '  if (count of found) is 1 then',
-    '    set myId to item 1 of found',
-    '    exit repeat',
-    '  end if',
-    '  delay 0.15',
-    'end repeat',
-    'set oldName to ""',
-    'repeat with i from 1 to count of allIds',
-    '  if item i of allIds is myId then set oldName to item i of allNames',
-    'end repeat',
-    title('oldName'),
-    'return myId',
+    ghosttyJs(pid),
+    'const sh = Application.currentApplication()',
+    'sh.includeStandardAdditions = true',
+    `const marker = ${jsText(marker)}`,
+    "const quoted = s => \"'\" + s.split(\"'\").join(\"'\\\\''\") + \"'\"",
+    `const title = s => sh.doShellScript("printf '\\\\033]2;%s\\\\007' " + quoted(s) + ${jsText(` > /dev/${tty}`)})`,
+    "const terms = every('Gtrm', null)",
+    "const allIds = get(prop('ID  ', terms))",
+    "const allNames = get(prop('pnam', terms))",
+    'title(marker)',
+    'let myId = ""',
+    'for (let i = 0; i < 6 && !myId; i++) {',
+    "  const ids = get(prop('ID  ', terms))",
+    "  const found = get(prop('pnam', terms)).map((n, at) => n === marker ? ids[at] : '').filter(Boolean)",
+    '  if (found.length === 1) myId = found[0]',
+    '  else delay(0.15)',
+    '}',
+    'const at = allIds.indexOf(myId)',
+    'title(at >= 0 ? allNames[at] : "")',
+    'myId',
   ].join('\n')
 }
 
-/** The focused terminal of Ghostty's front window; osascript prints `id, working directory`. */
-export const FOCUSED_SCRIPT = [
-  'tell application "Ghostty"',
-  '  set t to focused terminal of selected tab of front window',
-  '  return {id of t, working directory of t}',
-  'end tell',
-].join('\n')
-
-/** Splits terminal `termId` to the left running `command`, gives the keys back to it, returns the new id. */
-export function splitScript(termId: string, command: string, env: readonly string[], cwd: string): string {
+/** The focused terminal of Ghostty `pid`'s front window; osascript prints `id, working directory`. */
+export function focusedScript(pid: number | undefined): string {
   return [
-    'tell application "Ghostty"',
-    `  set t to terminal id ${asText(termId)}`,
-    '  set cfg to new surface configuration',
-    `  set command of cfg to ${asText(command)}`,
-    `  set initial working directory of cfg to ${asText(cwd)}`,
-    `  set environment variables of cfg to {${env.map(asText).join(', ')}}`,
-    '  set wait after command of cfg to false', // a split made here otherwise stays open, empty, after side.py exits
-    '  set s to split t direction left with configuration cfg',
-    '  focus t',
-    '  return id of s',
-    'end tell',
+    ghosttyJs(pid),
+    "const t = prop('GTfT', prop('GWsT', prop('GFWn', null)))",
+    "get(prop('ID  ', t)) + ', ' + get(prop('Gwdr', t))",
+  ].join('\n')
+}
+
+/** Splits terminal `termId` of Ghostty `pid` to the left running `command`, gives the keys back to it, returns the new id. */
+export function splitScript(
+  pid: number | undefined,
+  termId: string,
+  command: string,
+  env: readonly string[],
+  cwd: string,
+): string {
+  return [
+    ghosttyJs(pid),
+    'const cfg = D.recordDescriptor',
+    `cfg.setDescriptorForKeyword(D.descriptorWithString(${jsText(command)}), code('GScC'))`,
+    `cfg.setDescriptorForKeyword(D.descriptorWithString(${jsText(cwd)}), code('GScD'))`,
+    'const env = D.listDescriptor',
+    `const envs = ${JSON.stringify(env)}`,
+    'envs.forEach((e, i) => env.insertDescriptorAtIndex(D.descriptorWithString(e), i + 1))',
+    "cfg.setDescriptorForKeyword(env, code('GScE'))",
+    // a split made here otherwise stays open, empty, after side.py exits
+    "cfg.setDescriptorForKeyword(D.descriptorWithBoolean(false), code('GScW'))",
+    `const t = terminal(${jsText(termId)})`,
+    "const made = send('GhstSplt', t, { GSpd: D.descriptorWithEnumCode(code('GSlf')), GSpS: cfg })",
+    "send('GhstFcus', t)",
+    "get(prop('ID  ', made))",
   ].join('\n')
 }
 
