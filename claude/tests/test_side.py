@@ -1033,5 +1033,63 @@ class StatusTests(unittest.TestCase):
         self.assertAlmostEqual(at, side.time.time(), delta=5)
 
 
+class GhosttyPidTests(unittest.TestCase):
+    """The panel's Apple events go to the Ghostty it runs in, by its pid: a second Ghostty left with no window can't
+    answer instead."""
+    GHOSTTY = "/Applications/Ghostty.app/Contents/MacOS/ghostty"
+    PS = (f"  700     1 {GHOSTTY}\n  701     1 {GHOSTTY}\n  800   700 /usr/bin/login\n"
+          "  900   800 /opt/homebrew/bin/python3\n")
+
+    def setUp(self):
+        side.ghostty_pid.cache_clear()
+        self.addCleanup(side.ghostty_pid.cache_clear)
+
+    def test_the_ghostty_above_the_panel(self):
+        procs = {900: (800, "python3"), 800: (700, "/usr/bin/login"), 700: (1, self.GHOSTTY), 701: (1, self.GHOSTTY)}
+        self.assertEqual(side.ghostty_above(procs, 900), 700)
+        self.assertIsNone(side.ghostty_above({900: (800, "python3"), 800: (1, "tmux")}, 900))
+        self.assertIsNone(side.ghostty_above({}, 900))
+
+    def test_its_pid_and_0_where_none_is_above(self):
+        ran = side.subprocess.CompletedProcess([], 0, self.PS, "")
+        with patch.object(side.subprocess, "run", return_value=ran), patch.object(side.os, "getpid", return_value=900):
+            self.assertEqual(side.ghostty_pid(), 700)
+        side.ghostty_pid.cache_clear()
+        with patch.object(side.subprocess, "run", return_value=ran), patch.object(side.os, "getpid", return_value=42):
+            self.assertEqual(side.ghostty_pid(), 0)
+
+    def test_scripts_target_that_pid_and_the_bundle_id_only_without_one(self):
+        self.assertIn("const TARGET = D.descriptorWithProcessIdentifier(700)\n", side.list_script(700))
+        self.assertIn("const TARGET = D.descriptorWithBundleIdentifier('com.mitchellh.ghostty')\n", side.list_script(0))
+        self.assertNotIn('tell application "Ghostty"', side.list_script(700))
+
+    def test_focus_and_close_go_to_that_ghostty(self):
+        with patch.object(side, "ghostty_pid", return_value=700), patch.object(side.subprocess, "Popen") as popen:
+            side.focus_terminal("T1")
+            side.close_split("T2")
+        focus, close = (c.args[0] for c in popen.call_args_list)
+        self.assertEqual(focus[:4], ["osascript", "-l", "JavaScript", "-e"])
+        self.assertIn("D.descriptorWithProcessIdentifier(700)", focus[4])
+        self.assertTrue(focus[4].endswith("send('miscactv')\nsend('GhstFcus', terminal('T1'))"))
+        script = close[-1]
+        self.assertIn("D.descriptorWithProcessIdentifier(700)", script)
+        self.assertTrue(script.endswith("const t = terminal('T2')\nif (value(send('coredoex', t))) send('GhstClos', t)"))
+
+    def test_the_shared_list_is_taken_only_from_the_same_ghostty(self):
+        row = "\x1f".join(["W1", "B1", "T1", "✳ 일", "/work"])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(side, "FEED_DIR", tmp), \
+                patch.dict(side.os.environ, {"TERM_PROGRAM": "ghostty"}), \
+                patch.object(side, "ghostty_pid", return_value=700), \
+                patch.object(side.subprocess, "run", return_value=side.subprocess.CompletedProcess([], 0, f"{row}\n", "")) as run:
+            path = os.path.join(tmp, "ghostty-dirs.txt")
+            Path(path).write_text("ghostty 701\n", encoding="utf-8")            # another Ghostty's: no terminals
+            self.assertEqual(side.ghostty_terms(), [("W1", "B1", "T1", "✳ 일", "/work")])
+            self.assertEqual(run.call_count, 1)
+            self.assertIn("D.descriptorWithProcessIdentifier(700)", run.call_args.args[0][-1])
+            self.assertEqual(Path(path).read_text(encoding="utf-8"), f"ghostty 700\n{row}\n")
+            self.assertEqual(side.ghostty_terms(), [("W1", "B1", "T1", "✳ 일", "/work")])
+            self.assertEqual(run.call_count, 1)                                 # its own, fresh: not asked again
+
+
 if __name__ == "__main__":
     unittest.main()

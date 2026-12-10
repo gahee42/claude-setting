@@ -2,9 +2,10 @@
 // A tall column of this session's info LEFT of Claude Code, top to bottom: title, session id,
 // artifacts, PRs, agents, background shells. Claude Code docks a mod's pane on the right only, so
 // the column is a terminal split. In Ghostty it opens by itself as a session starts (autoOpen),
-// folded in a terminal narrower than WIDE_COLUMNS, or with /side: AppleScript splits this
-// session's terminal, found by its tty, and hands the keys back to Claude Code. Elsewhere /side
-// copies the command to paste into a split.
+// folded in a terminal narrower than WIDE_COLUMNS, or with /side: a script (JavaScript for Automation)
+// splits this session's terminal, found by its tty, and hands the keys back to Claude Code. Its Apple
+// events go to the Ghostty this session runs in, by its pid, so another Ghostty running beside it can't
+// answer instead. Elsewhere /side copies the command to paste into a split.
 // The split runs ~/.claude/side.py (claude/side.py in this repo), which reads the feed this
 // mod writes every two seconds, ~/.claude/side/<key>.json, and touches <key>.alive while it
 // runs. The feed names the terminal the panel split from, so side.py can tell this session in
@@ -28,7 +29,7 @@ import type { Open } from '../types'
 import {
   agentRows,
   findOwnScript,
-  FOCUSED_SCRIPT,
+  focusedScript,
   isSessionTerminal,
   parseOwner,
   settleTasks,
@@ -60,8 +61,8 @@ type Extra = { ended?: true; closed?: true }
 
 // /clear ends the session and starts the next without a session.start; the panel follows it.
 let carried: Open | null = null
-// This session's Claude Code process, looked up once per load.
-let owner: { tty: string; pid: number } | null = null
+// This session's Claude Code process and the Ghostty it runs in, looked up once per load.
+let owner: { tty: string; pid: number; ghostty?: number } | null = null
 // This session's Ghostty terminal, once a lookup found it: kept, since each lookup flashes the title.
 let ownTermId = ''
 // The last session.state this load heard; before any, $.session.info() says.
@@ -339,7 +340,8 @@ async function openPanel(
   if (!target) return opened
 
   const path = (await $.env.get('PATH')) ?? '/usr/bin:/bin'
-  const script = splitScript(target, sideCommand(home, opened.key, isFolded), [`PATH=${path}`], home)
+  const ghostty = (await claudeProcess($))?.ghostty
+  const script = splitScript(ghostty, target, sideCommand(home, opened.key, isFolded), [`PATH=${path}`], home)
   const made = (await osascript($, script, 10_000)).trim()
   if (!made) return opened
   const placed = { ...opened, termId: made, sessionTermId: target }
@@ -348,33 +350,35 @@ async function openPanel(
   return placed
 }
 
-/** The Claude Code process this session runs in: its tty and pid. */
-async function claudeProcess($: EngineInterface): Promise<{ tty: string; pid: number } | null> {
+/** The Claude Code process this session runs in: its tty and pid, and the pid of the Ghostty above it. */
+async function claudeProcess($: EngineInterface): Promise<{ tty: string; pid: number; ghostty?: number } | null> {
   owner ??= parseOwner(await output($, ['/bin/sh', '-c', TTY_SH]))
   return owner
 }
 
 /** This session's Ghostty terminal, found by the tty Claude Code draws on, and its width. */
 async function ownTerminal($: EngineInterface): Promise<{ termId: string; columns: number } | null> {
-  const tty = (await claudeProcess($))?.tty
-  if (!tty) return null
-  const size = (await output($, ['stty', '-f', `/dev/${tty}`, 'size'])).trim().split(/\s+/)
-  const termId = (await osascript($, findOwnScript(tty, `claude-side-${crypto.randomUUID()}`), 10_000)).trim()
+  const own = await claudeProcess($)
+  if (!own) return null
+  const size = (await output($, ['stty', '-f', `/dev/${own.tty}`, 'size'])).trim().split(/\s+/)
+  const script = findOwnScript(own.ghostty, own.tty, `claude-side-${crypto.randomUUID()}`)
+  const termId = (await osascript($, script, 10_000)).trim()
   if (termId) ownTermId = termId
   return termId ? { termId, columns: Number(size[1] ?? 0) } : null
 }
 
 /** The focused Ghostty terminal when it stands in this session's folder; else ''. */
 async function focusedTerminal($: EngineInterface): Promise<string> {
-  const line = (await osascript($, FOCUSED_SCRIPT, 5_000)).trim()
+  const line = (await osascript($, focusedScript((await claudeProcess($))?.ghostty), 5_000)).trim()
   const at = line.indexOf(', ')
   if (at <= 0) return ''
   const isOurs = isSessionTerminal(line.slice(at + 2), await $.session.root(), await $.session.cwd())
   return isOurs ? line.slice(0, at) : ''
 }
 
+/** Runs a JavaScript for Automation script: it can send Apple events to one Ghostty by its pid, which AppleScript can't. */
 async function osascript($: EngineInterface, script: string, timeoutMs: number): Promise<string> {
-  return output($, ['osascript', '-e', script], timeoutMs)
+  return output($, ['osascript', '-l', 'JavaScript', '-e', script], timeoutMs)
 }
 
 /** A command's stdout, or '' when it fails or can't start. */

@@ -2,7 +2,18 @@ import type { AgentInfo, On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import { asText, findOwnScript, isSessionTerminal, parseOwner, settleTasks, sideCommand, splitScript, trackShell } from '../hooks/side'
+import {
+  findOwnScript,
+  focusedScript,
+  ghosttyJs,
+  isSessionTerminal,
+  jsText,
+  parseOwner,
+  settleTasks,
+  sideCommand,
+  splitScript,
+  trackShell,
+} from '../hooks/side'
 
 const ID = 'dc54fc3b-0272-4cba-b9cc-d71a00a62d46'
 
@@ -18,6 +29,7 @@ const START = { cwd: '/work', surface: 'terminal', isInteractive: true } as cons
 type Machine = {
   env?: Record<string, string>
   tty?: string // the tty the lookup finds, beside Claude Code's pid 4242; '' fails it
+  ghostty?: string // the pid of the Ghostty app above Claude Code, '777' by default; '' where none is (tmux)
   columns?: number
   own?: string // the terminal the title marker finds
   focused?: string // `id, working directory` of Ghostty's focused terminal
@@ -30,6 +42,7 @@ function world(on: On, m: Machine) {
   const splits: string[] = []
   const copied: string[] = []
   const lookups: string[] = [] // each title-marker lookup of this session's terminal
+  const scripts: string[] = [] // every script handed to osascript
   const mtimes: Record<string, number> = {}
   const clock = mock.clock(on, { now: 1_000_000 })
   mock.env(on, { HOME: '/Users/me', PATH: '/opt/homebrew/bin:/usr/bin', TERM_PROGRAM: 'ghostty', ...m.env })
@@ -58,16 +71,18 @@ function world(on: On, m: Machine) {
     return { value: undefined }
   })
   on('process.run', (_, e) => {
-    const [cmd = '', , arg = ''] = e.argv
+    const cmd = e.argv[0] ?? ''
+    const arg = e.argv.at(-1) ?? ''
+    if (cmd === 'osascript') scripts.push(arg)
     let out: string | null = null
-    if (cmd === '/bin/sh') out = m.tty === '' ? '' : `${m.tty ?? 'ttys003'} 4242`
+    if (cmd === '/bin/sh') out = m.tty === '' ? '' : `${m.tty ?? 'ttys003'} 4242 ${m.ghostty ?? '777'}`.trim()
     else if (cmd === 'stty') out = `61 ${m.columns ?? 140}`
-    else if (arg.includes('whose name is marker')) {
+    else if (arg.includes('title(marker)')) {
       lookups.push(arg)
       out = m.own ?? 'T1'
     }
-    else if (arg.includes('focused terminal')) out = m.focused ?? ''
-    else if (arg.includes('split t direction left')) {
+    else if (arg.includes("prop('GTfT'")) out = m.focused ?? ''
+    else if (arg.includes("send('GhstSplt'")) {
       splits.push(arg)
       out = m.made ?? 'NEW'
     }
@@ -100,7 +115,7 @@ function world(on: On, m: Machine) {
     })
     return release
   }
-  return { files, splits, copied, clock, lookups, beat, holdNextFeed }
+  return { files, splits, copied, clock, lookups, scripts, beat, holdNextFeed }
 }
 
 const STATUS_LINE = {
@@ -133,27 +148,48 @@ async function endTurn($: Engine, inFlight: NonNullable<Parameters<Engine['class
   await $.session.state({ status: 'idle' })
 }
 
-test('AppleScript text is quoted; the split goes left, waits for nothing and gives the keys back', () => {
-  expect(asText('a "b" \\c')).toBe('"a \\"b\\" \\\\c"')
-  const script = splitScript('T1', 'python3 "/Users/me/.claude/side.py" k', ['PATH=/bin'], '/Users/me')
-  expect(script).toContain('set t to terminal id "T1"')
-  expect(script).toContain('split t direction left with configuration cfg')
-  expect(script).toContain('set command of cfg to "python3 \\"/Users/me/.claude/side.py\\" k"')
-  expect(script).toContain('set wait after command of cfg to false')
-  expect(script).toContain('focus t')
+test('script text is quoted; the split goes left, waits for nothing and gives the keys back', () => {
+  expect(jsText('a "b" \\c')).toBe('"a \\"b\\" \\\\c"')
+  const script = splitScript(495, 'T1', 'python3 "/Users/me/.claude/side.py" k', ['PATH=/bin'], '/Users/me')
+  expect(script).toContain('const TARGET = D.descriptorWithProcessIdentifier(495)\n')
+  expect(script).toContain('const t = terminal("T1")')
+  expect(script).toContain("send('GhstSplt', t, { GSpd: D.descriptorWithEnumCode(code('GSlf')), GSpS: cfg })")
+  expect(script).toContain(`cfg.setDescriptorForKeyword(D.descriptorWithString("python3 \\"/Users/me/.claude/side.py\\" k"), code('GScC'))`)
+  expect(script).toContain(`cfg.setDescriptorForKeyword(D.descriptorWithString("/Users/me"), code('GScD'))`)
+  expect(script).toContain('const envs = ["PATH=/bin"]')
+  expect(script).toContain("cfg.setDescriptorForKeyword(D.descriptorWithBoolean(false), code('GScW'))")
+  expect(script).toContain("send('GhstFcus', t)")
   expect(sideCommand('/Users/me', 'k')).toBe('python3 "/Users/me/.claude/side.py" k')
   expect(sideCommand('/Users/me', 'k', true)).toBe('python3 "/Users/me/.claude/side.py" k --folded')
 })
 
 test("the terminal finder titles this session's tty, asks Ghostty for that title, and puts the title back", () => {
-  const script = findOwnScript('ttys003', 'claude-side-x')
-  expect(script).toContain('set marker to "claude-side-x"')
-  expect(script).toContain(`do shell script "printf '\\\\033]2;%s\\\\007' " & quoted form of marker & " > /dev/ttys003"`)
-  expect(script).toContain('id of every terminal whose name is marker')
-  expect(script).toContain('quoted form of oldName & " > /dev/ttys003"')
+  const script = findOwnScript(495, 'ttys003', 'claude-side-x')
+  expect(script).toContain('const TARGET = D.descriptorWithProcessIdentifier(495)\n')
+  expect(script).toContain('const marker = "claude-side-x"')
+  expect(script).toContain(`sh.doShellScript("printf '\\\\033]2;%s\\\\007' " + quoted(s) + " > /dev/ttys003")`)
+  expect(script).toContain("get(prop('pnam', terms)).map((n, at) => n === marker ? ids[at] : '')")
+  expect(script).toContain('title(marker)')
+  expect(script).toContain('title(at >= 0 ? allNames[at] : "")')
 })
 
-test('the process lookup gives a tty and a pid, or nothing', () => {
+test("scripts send their Apple events to the Ghostty given by its pid, by its bundle id only where none is known", () => {
+  const BY_PID = 'const TARGET = D.descriptorWithProcessIdentifier(495)\n'
+  const BY_BUNDLE = "const TARGET = D.descriptorWithBundleIdentifier('com.mitchellh.ghostty')\n"
+  expect(ghosttyJs(495)).toContain(BY_PID)
+  expect(ghosttyJs(undefined)).toContain(BY_BUNDLE)
+  expect(ghosttyJs(1)).toContain(BY_BUNDLE)
+  expect(focusedScript(495)).toContain(BY_PID)
+  expect(focusedScript(495)).toContain("prop('GTfT', prop('GWsT', prop('GFWn', null)))")
+  for (const script of [ghosttyJs(495), focusedScript(495), findOwnScript(495, 'ttys003', 'm'), splitScript(495, 'T', 'c', [], '/')]) {
+    expect(script).not.toContain('tell application')
+    expect(script).not.toMatch(/Application\("Ghostty"\)|Application\(\d/) // macOS would pick which Ghostty answers
+    expect(script).not.toMatch(/\n[[(]/) // a line opening with [ or ( would join the one above it
+  }
+})
+
+test('the process lookup gives a tty, a pid and the Ghostty above them, or nothing', () => {
+  expect(parseOwner('ttys003 81806 495\n')).toEqual({ tty: 'ttys003', pid: 81806, ghostty: 495 })
   expect(parseOwner('ttys003 81806\n')).toEqual({ tty: 'ttys003', pid: 81806 })
   expect(parseOwner('ttys003')).toBe(null)
   expect(parseOwner('?? 81806')).toBe(null)
@@ -187,7 +223,7 @@ test('in Ghostty the panel opens by itself as the session starts, left of its ow
 
   await clock.advance(1_500)
   expect(splits.length).toBe(1)
-  expect(splits[0]).toContain('set t to terminal id "T1"')
+  expect(splits[0]).toContain('const t = terminal("T1")')
   expect(splits[0]).toContain('"PATH=/opt/homebrew/bin:/usr/bin"')
   expect(splits[0]).not.toContain('--folded') // 140 columns: full width
   expect(copied).toEqual([])
@@ -197,12 +233,30 @@ test('in Ghostty the panel opens by itself as the session starts, left of its ow
   expect(lastFeed(files)).toMatchObject({ sessionTermId: 'T1' })
 })
 
+test('every script talks to the Ghostty this session runs in, by its pid: another Ghostty beside it never answers', async ($, on) => {
+  const { scripts, splits, clock } = world(on, { ghostty: '495' })
+  await $.session.start(START)
+  await clock.advance(1_500)
+  expect(splits.length).toBe(1)
+  expect(scripts.length).toBe(2) // the terminal finder, the split
+  for (const script of scripts) expect(script).toContain('const TARGET = D.descriptorWithProcessIdentifier(495)\n')
+})
+
+test('with no Ghostty above Claude Code, the scripts go by Ghostty\'s bundle id', async ($, on) => {
+  const { scripts, splits, clock } = world(on, { ghostty: '' })
+  await $.session.start(START)
+  await clock.advance(1_500)
+  expect(splits.length).toBe(1)
+  expect(scripts.length).toBe(2)
+  for (const script of scripts) expect(script).toContain("const TARGET = D.descriptorWithBundleIdentifier('com.mitchellh.ghostty')\n")
+})
+
 test('in a narrow terminal it opens by itself folded, and /side there opens it full width', async ($, on) => {
   const { splits, files, clock } = world(on, { columns: 100 })
   await $.session.start(START)
   await clock.advance(1_500)
   expect(splits.length).toBe(1)
-  expect(splits[0]).toContain('set t to terminal id "T1"')
+  expect(splits[0]).toContain('const t = terminal("T1")')
   expect(splits[0]).toMatch(/side\.py\\" [\w-]+ --folded"/)
   expect(lastFeed(files)).toMatchObject({ termId: 'NEW', sessionTermId: 'T1' })
 
@@ -249,7 +303,7 @@ test('when the tty lookup fails, a typed /side splits the focused terminal only 
   const { splits, files } = world(on, { tty: '', focused: 'F1, /work' })
   await $.session.start(START)
   await $.command.run(RUN_SIDE)
-  expect(splits[0]).toContain('set t to terminal id "F1"')
+  expect(splits[0]).toContain('const t = terminal("F1")')
   expect(lastFeed(files)).not.toHaveProperty('pid')
   expect(lastFeed(files)).toMatchObject({ sessionTermId: 'F1' })
 })
