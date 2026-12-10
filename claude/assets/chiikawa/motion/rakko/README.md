@@ -11,4 +11,6 @@
 
 프레임은 192×192px다. 재생 속도는 초당 16프레임이다. `clips.json`에는 상태별 프레임 수와 한 줄의 칸 수가 들어 있다.
 
+작업 모션은 원본 포즈의 손·검을 한 레이어로 분리해 팔의 접점에서 회전시킨다. 검이 지나가도 얼굴과 목도리 바탕은 같은 자리에 있고, 기존 망토 자락은 따로 뒤따라 움직인다. 작업 아틀라스는 Pillow로 `python3 claude/assets/chiikawa/motion/rakko/work-layers/compose.py`를 실행해 만들 수 있다. 같은 명령에 `--check`를 붙이면 파일을 쓰지 않고 검증한다.
+
 © nagano / chiikawa committee. 그림 권리는 원저작자에게 있다.
