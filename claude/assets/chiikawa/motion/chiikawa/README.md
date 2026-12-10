@@ -9,4 +9,8 @@
 
 개성 있게(B) 시안에서 내보낸 투명 PNG다. 프레임은 192×192px다. 초당 16프레임으로 재생한다. clips.json의 값은 프레임 수와 한 줄의 칸 수다. 물음표와 느낌표는 패널의 상태 표시다.
 
+작업 프레임은 원본의 왼팔·손·잡초를 하나의 컷아웃(`grip.png`)으로 분리한다. 어깨를 축으로 잡초를 당기며 얼굴·오른손·발은 고정한다. 가려졌던 몸통 외곽만 바탕(`body.png`)에 복원했다. 수면·확인·권한 프레임은 기존 동작을 유지한다.
+
+작업 아틀라스를 다시 만들려면 Pillow가 있는 환경에서 `python3 claude/assets/chiikawa/motion/chiikawa/work-layers/compose.py`를 실행한다. `--check`를 붙이면 쓰지 않고 비교한다.
+
 © nagano / chiikawa committee. 그림 권리는 원저작자에게 있다.
