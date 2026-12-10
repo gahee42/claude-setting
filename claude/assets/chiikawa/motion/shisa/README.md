@@ -11,7 +11,7 @@
 
 프레임은 192×192px다. 재생 속도는 초당 16프레임이다. `clips.json`에는 상태별 프레임 수와 한 줄의 칸 수가 들어 있다.
 
-작업 모션은 고정 레이어 `work-layers/body.png` 위에 손·국자·김 레이어 `work-layers/stir.png`를 올린다. 모자·표정·냄비는 그대로 두고 기존 24프레임·16fps를 유지한다.
+작업 모션의 바탕은 원본 첫 프레임이다. 손·국자·김이 가린 부분만 복원했다. 김(`steam.png`) → 바탕(`body.png`) → 국자(`stir.png`) → 손(`paw.png`) → 냄비 앞면(`pot-front.png`) 순서다. 레이어와 좌표는 `work-layers/`에 있다. 기존 24프레임·16fps는 유지한다.
 
 Pillow가 있는 환경에서 `python3 claude/assets/chiikawa/motion/shisa/work-layers/compose.py`로 `work.png`를 다시 만든다. 같은 명령에 `--check`를 붙이면 쓰지 않고 검증한다.
 
