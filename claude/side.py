@@ -144,8 +144,90 @@ def term_size():
         s = os.get_terminal_size(); return s.columns, s.lines, 0
 
 
+def ghostty_above(procs, pid):
+    """The first of `pid` and its ancestors that is the Ghostty app; None where none is. `procs`: {pid: (ppid, command)}."""
+    for _ in range(64):
+        if pid not in procs: return None
+        ppid, command = procs[pid]
+        if command.endswith("/MacOS/ghostty"): return pid
+        if ppid in (0, 1, pid): return None
+        pid = ppid
+    return None
+
+
+@functools.cache
+def ghostty_pid():
+    """The pid of the Ghostty this panel runs in, the first of its ancestors that is Ghostty; 0 where none is (tmux).
+    Asked once: a split stays in the Ghostty that made it."""
+    procs = {}
+    try:
+        ran = subprocess.run(["ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True, timeout=5)
+        for line in ran.stdout.splitlines():
+            pid, ppid, command = (line.split(None, 2) + ["", "", ""])[:3]
+            if pid.isdigit() and ppid.isdigit(): procs[int(pid)] = (int(ppid), command)
+    except Exception: pass
+    return ghostty_above(procs, os.getpid()) or 0
+
+
+# The start of every Ghostty script: Apple events sent to the Ghostty with process id `pid`, the one this panel
+# runs in. A script addressed by name (`tell application "Ghostty"`, even `Application(pid)` in JavaScript) reaches
+# whichever Ghostty macOS picks: a second one (a check run with `ghostty -e …`, left with no window) answers with no
+# terminals, so the panel lists no sessions. Only where the pid is unknown (0) do they go by Ghostty's bundle id.
+# The side-panel mod starts its scripts with the same helpers (ghosttyJs in mods/side-panel/hooks/side.ts).
+# The codes are Ghostty's own, from Ghostty.app/Contents/Resources/Ghostty.sdef.
+GHOSTTY_JS = """ObjC.import('Foundation')
+const D = $.NSAppleEventDescriptor
+const code = s => [...s].reduce((n, c) => n * 256 + c.charCodeAt(0), 0)
+const TARGET = %s
+function obj(want, from, form, seld) {
+  const r = D.recordDescriptor
+  r.setDescriptorForKeyword(D.descriptorWithTypeCode(code(want)), code('want'))
+  r.setDescriptorForKeyword(from || D.nullDescriptor, code('from'))
+  r.setDescriptorForKeyword(D.descriptorWithEnumCode(code(form)), code('form'))
+  r.setDescriptorForKeyword(seld, code('seld'))
+  return r.coerceToDescriptorType(code('obj '))
+}
+const ALL = D.descriptorWithDescriptorTypeData(code('abso'), D.descriptorWithTypeCode(code('all ')).data)
+const every = (cls, from) => obj(cls, from, 'indx', ALL)
+const prop = (p, of) => obj('prop', of, 'prop', D.descriptorWithTypeCode(code(p)))
+const terminal = id => obj('Gtrm', null, 'ID  ', D.descriptorWithString(id))
+function send(event, direct, params) {
+  const ev = D.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(
+    code(event.slice(0, 4)), code(event.slice(4)), TARGET, -1, 0)
+  if (direct) ev.setParamDescriptorForKeyword(direct, code('----'))
+  for (const k in params || {}) ev.setParamDescriptorForKeyword(params[k], code(k))
+  const reply = ev.sendEventWithOptionsTimeoutError(0x13, 5, Ref()) // wait for the reply, never interact
+  if (reply.isNil()) throw new Error('no reply')
+  const errn = reply.paramDescriptorForKeyword(code('errn'))
+  if (!errn.isNil() && errn.int32Value) throw new Error('Ghostty error ' + errn.int32Value)
+  return reply.paramDescriptorForKeyword(code('----'))
+}
+function value(d) {
+  if (d.isNil()) return ''
+  const t = d.descriptorType
+  if (t === code('list')) {
+    const out = []
+    for (let i = 1; i <= d.numberOfItems; i++) out.push(value(d.descriptorAtIndex(i)))
+    return out
+  }
+  if (t === code('true') || t === code('fals') || t === code('bool')) return d.booleanValue
+  if (t === code('type')) return '' // missing value
+  const s = d.stringValue
+  return s.isNil() ? '' : ObjC.unwrap(s)
+}
+const get = of => value(send('coregetd', of))"""
+
+
+def ghostty_js(pid, body):
+    """A script for Ghostty `pid` (0: the one Ghostty's bundle id finds): the helpers above, then `body`."""
+    target = (f"D.descriptorWithProcessIdentifier({pid})" if isinstance(pid, int) and pid > 1
+              else "D.descriptorWithBundleIdentifier('com.mitchellh.ghostty')")
+    return GHOSTTY_JS % target + "\n" + body
+
+
 def osa(script):
-    try: return subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=5).returncode == 0
+    """Run a JavaScript for Automation script: unlike AppleScript, it can send Apple events to one Ghostty by its pid."""
+    try: return subprocess.run(["osascript", "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=5).returncode == 0
     except Exception: return False
 
 
@@ -161,7 +243,8 @@ def fit_width(term_id, width=WIDTH):
         if per_col is None: per_col = (xpix / cols / 2) if xpix and cols else 4.0   # pixels to points, first guess
         amount = max(1, min(4000, round(abs(diff) * per_col)))
         way = "left" if diff > 0 else "right"
-        if not osa(f'tell application "Ghostty" to perform action "resize_split:{way},{amount}" on terminal id "{term_id}"'): return
+        action = f"send('GhstPfAc', D.descriptorWithString('resize_split:{way},{amount}'), {{ GonT: terminal('{term_id}') }})"
+        if not osa(ghostty_js(ghostty_pid(), action)): return
         time.sleep(0.25)
         moved = abs(cols - term_size()[0])
         if moved == 0: return
@@ -210,47 +293,46 @@ def mouse(timeout, buf):
 
 # Every Ghostty terminal: window id, tab id, terminal id, title, working directory ("" where Ghostty has none).
 # Unit separators, so a title can hold anything else.
-LIST_SCRIPT = "\n".join([
-    "set sep to character id 31",
-    'set out to ""',
-    'tell application "Ghostty"',
-    "  repeat with w in every window",
-    "    set wid to id of w",
-    "    repeat with b in every tab of w",
-    "      set bid to id of b",
-    "      repeat with t in every terminal of b",
-    '        set wd to ""',
-    "        try",
-    "          set wd to working directory of t",
-    '          if wd is missing value then set wd to ""',
-    "        end try",
-    "        set out to out & wid & sep & bid & sep & (id of t) & sep & (name of t) & sep & wd & linefeed",
-    "      end repeat",
-    "    end repeat",
-    "  end repeat",
-    "end tell",
-    "return out",
-])
+def list_script(pid):
+    """The script that prints every terminal of Ghostty `pid`, a line each."""
+    return ghostty_js(pid, "\n".join([
+        "const W = every('Gwnd', null), B = every('Gtab', W), T = every('Gtrm', B)",
+        "const wids = get(prop('ID  ', W)), bids = get(prop('ID  ', B)), tids = get(prop('ID  ', T))",
+        "const names = get(prop('pnam', T))",
+        "let wds = []",
+        "try { wds = get(prop('Gwdr', T)) } catch (e) {}",
+        "const sep = String.fromCharCode(31)",
+        "let out = ''",
+        "wids.forEach((w, i) => (bids[i] || []).forEach((b, j) => ((tids[i] || [])[j] || []).forEach((t, k) => {",
+        "  const at = all => ((all[i] || [])[j] || [])[k] || ''",
+        "  out += [w, b, t, at(names), at(wds)].join(sep) + '\\n'",
+        "})))",
+        "out",
+    ]))
 
 
 def ghostty_terms():
     """[(window id, tab id, terminal id, title, working directory)] of every Ghostty terminal; [] outside Ghostty.
-    Asked at most every SESSIONS_EVERY seconds: the open panels share one answer in FEED_DIR."""
+    Asked at most every SESSIONS_EVERY seconds: the open panels share one answer in FEED_DIR, its first line the
+    Ghostty that gave it, so a panel never takes another Ghostty's answer for its own."""
     if os.environ.get("TERM_PROGRAM") != "ghostty": return []   # asking Ghostty would launch it
+    app = f"ghostty {ghostty_pid()}"                               # the first line of the shared answer
     path = os.path.join(FEED_DIR, "ghostty-dirs.txt")            # not ghostty-tabs.txt: that one has no folder
     text = None
     try:
         if time.time() - os.stat(path).st_mtime < SESSIONS_EVERY:
-            with open(path, encoding="utf-8") as f: text = f.read()
+            with open(path, encoding="utf-8") as f: asked, _, kept = f.read().partition("\n")
+            if asked == app: text = kept
     except Exception: pass
     if text is None:
         try:
-            ran = subprocess.run(["osascript", "-e", LIST_SCRIPT], capture_output=True, text=True, timeout=5)
+            ran = subprocess.run(["osascript", "-l", "JavaScript", "-e", list_script(ghostty_pid())],
+                                 capture_output=True, text=True, timeout=5)
             text = ran.stdout if ran.returncode == 0 else ""
         except Exception: text = ""
         try:
             tmp = f"{path}.{os.getpid()}"
-            with open(tmp, "w", encoding="utf-8") as f: f.write(text)
+            with open(tmp, "w", encoding="utf-8") as f: f.write(f"{app}\n{text}")
             os.replace(tmp, path)
         except Exception: pass
     return [tuple(p) for p in (line.split("\x1f") for line in text.splitlines()) if len(p) == 5]
@@ -648,9 +730,9 @@ def grid(sessions, width, room, targets, top, hover, portraits=None):
 def focus_terminal(term_id):
     """Bring the Ghostty window holding `term_id` to the front, on whichever display it is, that split focused."""
     if not re.fullmatch(r"[\w-]+", term_id or ""): return
-    script = f'tell application "Ghostty"\nactivate\nfocus terminal id "{term_id}"\nend tell'
+    script = ghostty_js(ghostty_pid(), f"send('miscactv')\nsend('GhstFcus', terminal('{term_id}'))")
     try:
-        subprocess.Popen(["osascript", "-e", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        subprocess.Popen(["osascript", "-l", "JavaScript", "-e", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
     except Exception: pass
 
@@ -687,9 +769,9 @@ def close_split(term_id):
     """Ghostty keeps a split whose command ended, empty; close ours once this process is gone (so
     Ghostty has nothing running to ask about). Detached, so it outlives us."""
     if not re.fullmatch(r"[\w-]+", term_id or ""): return
-    script = f'tell application "Ghostty" to if exists terminal id "{term_id}" then close terminal id "{term_id}"'
+    script = ghostty_js(ghostty_pid(), f"const t = terminal('{term_id}')\nif (value(send('coredoex', t))) send('GhstClos', t)")
     try:
-        subprocess.Popen(["/bin/sh", "-c", 'sleep 0.5; exec osascript -e "$0"', script],
+        subprocess.Popen(["/bin/sh", "-c", 'sleep 0.5; exec osascript -l JavaScript -e "$0"', script],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except Exception: pass
 
