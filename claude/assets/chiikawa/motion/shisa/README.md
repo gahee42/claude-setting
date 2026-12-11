@@ -11,7 +11,7 @@
 
 프레임은 192×192px다. 재생 속도는 초당 16프레임이다. `clips.json`에는 상태별 프레임 수와 한 줄의 칸 수가 들어 있다.
 
-작업 모션의 바탕은 원본 첫 프레임이다. 손·국자·김이 가린 부분만 복원했다. 김(`steam.png`) → 바탕(`body.png`) → 국자(`stir.png`) → 손(`paw.png`) → 냄비 앞면(`pot-front.png`) 순서다. 레이어와 좌표는 `work-layers/`에 있다. 기존 24프레임·16fps는 유지한다.
+작업 모션은 원본 첫 프레임을 기준으로 한다. 소매·손·잡고 있는 국자를 원본에서 한 덩어리로 분리해 어깨 축을 중심으로 돌린다. 가려졌던 볼 아래 선과 냄비 테두리만 복원했다. 합성은 바탕(`body.png`) → 원본 팔·국자(`stir.png`) → 냄비 앞면(`pot-front.png`) 순서다. 예전 `steam.png`, `paw.png`, `placements.json`은 새 합성에서 읽지 않는다. 기존 24프레임·16fps는 유지한다.
 
 Pillow가 있는 환경에서 `python3 claude/assets/chiikawa/motion/shisa/work-layers/compose.py`로 `work.png`를 다시 만든다. 같은 명령에 `--check`를 붙이면 쓰지 않고 검증한다.
 
